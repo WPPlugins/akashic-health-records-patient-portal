@@ -49,6 +49,7 @@ import { readReferralContacts } from "../../../utils/referralContactHistory";
 // ZERO WordPress: Tailwind + lucide + the shared ui primitives.
 
 type Method = "phone" | "portal" | "fax";
+type ClaimCopy = "code" | "link";
 
 interface Props {
   row: ReferralQueueRow | null;
@@ -133,7 +134,12 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
     showContacts(taskId, history);
     return history;
   };
-  const [claim, setClaim] = useState<ReferralClaimCode | null>(null);
+  const [issuedClaim, setIssuedClaim] = useState<{ orderId: string; scope?: ReferralRequestScope; value: ReferralClaimCode }>();
+  const [copyResult, setCopyResult] = useState<{ claim: ReferralClaimCode; kind: ClaimCopy; copied: boolean }>();
+  const claim = may.claimCode && issuedClaim && issuedClaim.orderId === row?.orderId
+    && issuedClaim.scope === scope && !scope?.signal.aborted ? issuedClaim.value : undefined;
+  const claimLink = claim?.claimUrl;
+  const claimCopyResult = copyResult?.claim === claim ? copyResult : undefined;
   const [faxNumber, setFaxNumber] = useState("");
   const [faxResult, setFaxResult] = useState<ReferralFaxResult | null>(null);
   /** A transition the server confirmed, for the referral it was made on and no other. */
@@ -205,7 +211,8 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
     setError(null);
     setSaved(false);
     setRecordedContacts(undefined);
-    setClaim(null);
+    setIssuedClaim(undefined);
+    setCopyResult(undefined);
     setFaxNumber("");
     setFaxResult(null);
     setRecorded(null);
@@ -328,19 +335,31 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
   };
 
   const getClaimCode = async () => {
-    if (!row?.orderId) return;
+    const orderId = row?.orderId;
+    if (!orderId) return;
     setBusy(true);
     setError(null);
     const mint = attempt("claimCode");
     try {
-      const minted = await mintClaimCode(row.orderId, mint);
-      if (!stillOpen(mint)) return;
-      setClaim(minted);
+      const minted = await mintClaimCode(orderId, mint);
+      if (openOrderId.current !== orderId || !stillOpen(mint)) return;
+      setIssuedClaim({ orderId, scope, value: minted });
     } catch (err) {
-      if (!stillOpen(mint)) return;
+      if (openOrderId.current !== orderId || !stillOpen(mint)) return;
       setError(relayServerFailure(err, "A code could not be created. Please try again."));
     } finally {
-      setBusy(false);
+      if (openOrderId.current === orderId && stillOpen(scope)) setBusy(false);
+    }
+  };
+
+  const copyClaim = async (kind: ClaimCopy) => {
+    const text = kind === "link" ? claimLink : claim?.printed;
+    if (!claim || !text || !mayNow.current.claimCode || !stillOpen(scope)) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyResult({ claim, kind, copied: true });
+    } catch {
+      setCopyResult({ claim, kind, copied: false });
     }
   };
 
@@ -718,8 +737,8 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
             <p className="ak-field-help">
               {referralState !== "claimed" && (
                 <>
-                  {row?.performerDisplay ?? "This practice"} is not on Akashic, so nothing here can tell you
-                  they accepted it. If they did, say so.{" "}
+                  No Akashic claim is confirmed for this referral. If the receiving practice accepted it
+                  by phone or fax, record their response.{" "}
                 </>
               )}
               If they booked the patient, record that and this referral leaves the open queue.
@@ -743,8 +762,10 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
         {!finished && method === "portal" && (
           <div className="space-y-3">
             <p className="ak-field-help">
-              Give the receiving practice this code. They enter it when they sign in to Akashic, and the
-              referral opens on their side.
+              {claimLink
+                ? "Share the claim link with the receiving practice. It opens practice setup."
+                : "Share the code with the receiving practice."}{" "}
+              If they already use Akashic, they can enter the code under Referrals, then Add referral with a code.
             </p>
             {claim ? (
               <div className="ak-empty ak-empty--boxed">
@@ -768,15 +789,27 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
                   zero and a 1 is always a one — and if the other practice types the letter, it still
                   works.
                 </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-2"
-                  onClick={() => void navigator.clipboard?.writeText(claim.printed)}
-                >
-                  <Copy className="mr-1 h-3 w-3" /> Copy
-                </Button>
+                <div className="mt-2 flex flex-wrap justify-center gap-2">
+                  {claimLink && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => void copyClaim("link")}>
+                      <Copy className="mr-1 h-3 w-3" aria-hidden="true" /> Copy claim link
+                    </Button>
+                  )}
+                  <Button type="button" variant="outline" size="sm" onClick={() => void copyClaim("code")}>
+                    Copy code
+                  </Button>
+                </div>
+                {claimCopyResult && (
+                  <p className="ak-field-help mt-2" role="status">
+                    {claimCopyResult.copied
+                      ? `Claim ${claimCopyResult.kind} copied.`
+                      : `Could not copy. Select the claim ${claimCopyResult.kind} and copy it.`}
+                  </p>
+                )}
+                {claimCopyResult?.kind === "link" && !claimCopyResult.copied && (
+                  <Input aria-label="Claim link" className="mt-2" readOnly value={claimLink}
+                    onFocus={(event) => event.currentTarget.select()} />
+                )}
               </div>
             ) : (
               <div className="flex justify-end">
@@ -807,9 +840,9 @@ const ReferralWorkbenchDialog = ({ row, onOpenChange, onRecorded, may = ALL_WRIT
         {!finished && method === "fax" && !faxConfigured && (
           <Alert>
             <AlertDescription>
-              <strong>This practice has not set up faxing yet.</strong> Faxing uses your own fax account —
-              an administrator can add one under Faxing, beside Referrals. Until then, send this referral by
-              phone or give the practice a claim code; both are recorded here the same way.
+              <strong>This practice has not set up faxing yet.</strong> An administrator can add a fax
+              account under Faxing, beside Referrals. Until then, record a call under Phone or use the
+              Akashic tab to get a claim code.
             </AlertDescription>
           </Alert>
         )}

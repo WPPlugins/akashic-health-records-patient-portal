@@ -1,3 +1,4 @@
+import { minimumSearchHint } from '../../utils/searchQuery';
 import { useEffect, useState } from 'react';
 import { Controller, useFormContext } from 'react-hook-form';
 import { SelectControl } from '../ui/select-control';
@@ -91,8 +92,8 @@ export const ServiceTypeField = ({ disabled = false }: ServiceTypeFieldProps) =>
                             onChange={setQuery}
                         />
                         {category && query.trim().length > 0 && query.trim().length < MIN_SNOMED_SEARCH_CHARS && (
-                            <div className="mt-2 text-sm text-muted-foreground">
-                                Type at least {MIN_SNOMED_SEARCH_CHARS} characters to search.
+                            <div className="mt-2 text-sm text-muted-foreground" role="status">
+                                {minimumSearchHint(MIN_SNOMED_SEARCH_CHARS, 'letters')}
                             </div>
                         )}
                         {searching && (

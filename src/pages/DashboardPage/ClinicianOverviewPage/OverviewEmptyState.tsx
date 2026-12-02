@@ -2,7 +2,7 @@ import React from 'react';
 import { ClipboardPlus, ListTodo, TreePalm } from 'lucide-react';
 import { Parasol } from '../../../components/ui/parasol';
 import type { ClinicalTier } from '../../../utils/roleTier';
-import { statusToBucket, type QueueItem } from './encounterLifecycle';
+import { dayBucketFor, type QueueItem } from './encounterLifecycle';
 import type { OwedWork, OwedWorkRow } from './owedWork';
 
 type OwedId = OwedWorkRow['id'];
@@ -24,7 +24,7 @@ export const overviewEmptyState = (state: {
   work: OwedWork;
 }): OverviewEmpty | undefined => {
   if (state.loading) return undefined;
-  if (state.items.some((item) => statusToBucket(item.status, state.tier) !== 'seen')) return { kind: 'ready' };
+  if (state.items.some((item) => dayBucketFor(item, state.tier) !== 'seen')) return { kind: 'ready' };
   const owed = (['notes', 'messages', 'results'] as OwedId[])
     .map((id) => ({ id, count: state.work.rows.find((row) => row.id === id)?.count ?? 0 }))
     .filter((row) => row.count > 0);

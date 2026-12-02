@@ -136,8 +136,8 @@ const AdverseEvents = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel={isPatientOrProxy ? "bad reactions" : "adverse events"}
-                emptyMessage={isPatientOrProxy ? "No bad reactions recorded." : "No adverse events found."}
+                resourceLabel={isPatientOrProxy ? "reactions and side effects" : "adverse events"}
+                emptyMessage={isPatientOrProxy ? "No reactions or side effects recorded." : "No adverse events found."}
                 onDismissError={clearError}
             />
 

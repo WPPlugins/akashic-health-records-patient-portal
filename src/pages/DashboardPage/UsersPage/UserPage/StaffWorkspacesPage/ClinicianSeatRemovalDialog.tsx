@@ -421,8 +421,8 @@ export const ClinicianSeatRemovalDialog = ({
                     )}
 
                     <p>
-                        {'You can restore the seat later. It is billed like any other clinician seat unless it is your '
-                        + 'free first one. Cancelled appointments are not restored.'}
+                        You can restore the seat later. Use your included seat if it’s available.
+                        {' '}If it’s in use, the extra-seat price applies. Rebook any cancelled appointments separately.
                     </p>
 
                     {scheduleNotice.length > 0 && (

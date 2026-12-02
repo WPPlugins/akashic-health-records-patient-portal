@@ -25,7 +25,16 @@ class AKASHERE_Publishing_Authority {
 
         $stack = include $file;
 
-        return is_string($stack) && isset(self::STACK_APIS[$stack]) ? self::STACK_APIS[$stack] : '';
+        if (!is_string($stack) || !isset(self::STACK_APIS[$stack])) {
+            return '';
+        }
+        $base = self::STACK_APIS[$stack];
+        $contract_file = AKASHERE_ABSPATH . 'build/akashic-api-contract.php';
+        if (!file_exists($contract_file)) {
+            return $base;
+        }
+        $contract = include $contract_file;
+        return 1 === $contract ? preg_replace('#/R4$#', '/v1/R4', $base) : '';
     }
 
     public static function identity_api_base() {
@@ -75,6 +84,7 @@ class AKASHERE_Publishing_Authority {
             'Authorization' => 'Bearer ' . $token,
             'X-Organization-ID' => $organization_id,
             'X-Organization-Context' => 'wordpress',
+            'X-Akashic-Client-Version' => AKASHERE_VERSION,
         );
         if ('' !== $proof) {
             $headers['DPoP'] = $proof;

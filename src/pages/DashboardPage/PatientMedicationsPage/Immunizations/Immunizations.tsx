@@ -28,6 +28,7 @@ import { doseChecksFor } from '../../../../utils/vaccineDoseCheck';
 import { vaccinationsDue } from '../../../../utils/patientHealthSummary';
 import { useFhirImmunizationEvaluations } from '../../../../hooks/useFhirImmunizationEvaluations';
 import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
+import { RecordNameFilter, matchesRecordName } from '../../../../components/RecordNameFilter/RecordNameFilter';
 
 const VaccinesDue = () => {
     const { immunizationRecommendationsList, loading, error, freshness, incomplete } = useFhirImmunizationRecommendations();
@@ -57,9 +58,13 @@ const Immunizations = () => {
     // The patient's page has Last 12 months and History tabs; the first counts what the Vaccines heading counts.
     const viewerIsPatientSide = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const [tab, setTab] = useState<RecordTab>('current');
+    const [nameQuery, setNameQuery] = useState('');
+    const searching = Boolean(nameQuery.trim());
     const { recent } = recentVaccines(practiceView.shown, Date.now());
     const older = practiceView.shown.filter((immunization) => !recent.includes(immunization));
-    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? recent : older;
+    const listed = !viewerIsPatientSide ? practiceView.shown
+        : searching ? practiceView.shown.filter(immunization => matchesRecordName(nameQuery, getImmunizationDisplay(immunization, false)))
+            : tab === 'current' ? recent : older;
     // Each dose says whether a recorded check found it counts toward its series. The checks keep their own page.
     const { immunizationEvaluationsList } = useFhirImmunizationEvaluations({ autoLoad: viewerIsPatientSide });
 
@@ -154,6 +159,9 @@ const Immunizations = () => {
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
                         {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordNameFilter label="Filter vaccines by name" value={nameQuery} onChange={setNameQuery} />
+                        )}
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && !searching && (
                             <RecordTabs
                                 tab={tab}
                                 onChange={setTab}
@@ -164,7 +172,7 @@ const Immunizations = () => {
                             />
                         )}
                         {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
-                            <p className="text-sm text-secondary">{tab === 'current' ? 'No vaccines in the last 12 months.' : 'No older vaccines recorded.'}</p>
+                            <p className="text-sm text-secondary" role="status">{searching ? 'No vaccines match that name.' : tab === 'current' ? 'No vaccines in the last 12 months.' : 'No older vaccines recorded.'}</p>
                         )}
                         {listed.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>

@@ -1,7 +1,7 @@
 import { useActivationContinuation } from '../../../hooks/useActivationContinuation';
 import { relayServerFailure } from '../../../utils/fetchFailureMessage';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { TriangleAlert, UserPlus, KeyRound, Users } from 'lucide-react';
+import { TriangleAlert, UserPlus, KeyRound } from 'lucide-react';
 import { toast } from 'sonner';
 import {
     Dialog,
@@ -58,7 +58,7 @@ export interface GuardianOnlyScope {
 
 const NO_LONGER = (childName: string) => `You can no longer do this for ${childName}. Nothing was sent.`;
 // Unknown standing is not a denial: nothing is sent, and the form keeps what was entered for another try.
-const UNCHECKED = (childName: string) => `We could not check that you can still do this for ${childName}. Nothing was sent; your details are kept, so try again.`;
+const UNCHECKED = (childName: string) => `We could not check that you can still do this for ${childName}. Nothing was sent. Your details are kept. Try again.`;
 
 /** How long a guardian-only send may spend checking standing and preparing before it gives up, sending nothing. */
 export const GUARDIAN_SEND_DEADLINE_MS = 20_000;
@@ -260,6 +260,9 @@ const readProducerOutcome = (
     }
     if (outcome.kind === 'failed') {
         const refusal = guardianProducerRefusalOf(outcome.error);
+        if (refusal?.code === 'GUARDIAN_STANDING_UNAVAILABLE') {
+            return { kind: 'open', text: 'We could not confirm your guardianship just now. Nothing was sent. Your details are kept. Try again.' };
+        }
         if (refusal?.code === 'GUARDIAN_UNFINISHED') return { kind: 'open', text: NOT_FINISHED(action) };
         if (outcomeUnknown(outcome.error)) return { kind: 'open', text: NOT_CONFIRMED(action) };
         return { kind: 'open', text: errorText(outcome.error, NOT_CONFIRMED(action)) };
@@ -441,6 +444,7 @@ export const AddDependentDialog = ({ onCreated, renderTrigger }: {
  */
 export const ActivateChildDialog = ({
     childPatientId,
+    guardianLinkId,
     childName,
     hasLogin = false,
     onActivated,
@@ -449,13 +453,14 @@ export const ActivateChildDialog = ({
     onSettled,
 }: {
     childPatientId: string;
+    guardianLinkId: string;
     childName: string;
     hasLogin?: boolean;
     onActivated: (isCurrent: () => boolean) => void;
     renderTrigger?: (open: () => void, checking: boolean) => ReactNode;
 } & GuardianOnlyScope) => {
     const [open, setOpen] = useState(false);
-    const flow = useActivationContinuation({ open, childPatientId, onActivated, confirmEligible, onSettled });
+    const flow = useActivationContinuation({ open, childPatientId, guardianLinkId, onActivated, confirmEligible, onSettled });
     const { email, setEmail, error, submitting: saving } = flow;
     const submit = () => { void flow.submit(); };
     if (hasLogin && !flow.checking) return null;
@@ -495,6 +500,7 @@ export const ActivateChildDialog = ({
                         <DialogTitle>Give {childName} their own login</DialogTitle>
                         <DialogDescription>
                             This gives them a login for their existing record and history.
+                            After you turn on their login, open Family &amp; caregivers and switch to their account. Answer their Privacy Notice there.
                             {flow.checking && ' If they did not get the sign-in email, choose Check status.'}
                         </DialogDescription>
                     </DialogHeader>
@@ -561,19 +567,20 @@ export const ActivateChildDialog = ({
 export const InviteCoGuardianDialog = ({
     childPatientId,
     childName,
+    guardianLinkId,
     onInvited,
-    renderTrigger,
+    onDismiss,
     confirmEligible,
     onSettled,
 }: {
     childPatientId: string;
     childName: string;
+    guardianLinkId: string;
     onInvited: () => void;
-    renderTrigger?: (open: () => void) => ReactNode;
+    onDismiss: () => void;
 } & GuardianOnlyScope) => {
     const { inviteCoGuardian, readCoGuardianRequest } = useDependentService();
     const opening = useOwnedOpening(childPatientId);
-    const [open, setOpen] = useState(false);
     const [firstname, setFirstname] = useState('');
     const [lastname, setLastname] = useState('');
     const [email, setEmail] = useState('');
@@ -585,11 +592,9 @@ export const InviteCoGuardianDialog = ({
     const request = useGuardianRequest('co-guardian', childPatientId, 'Send invitation',
         (requestId, transport) => readCoGuardianRequest(childPatientId, requestId, transport), () => onInvited());
 
-    const openForm = (show: () => void) => {
-        setError(null);
-        show();
-        request.check(opening.owner());
-    };
+    const checkEarlier = useRef(() => request.check(opening.owner()));
+    checkEarlier.current = () => request.check(opening.owner());
+    useEffect(() => { checkEarlier.current(); }, []);
 
     const submit = async () => {
         setError(null);
@@ -608,7 +613,7 @@ export const InviteCoGuardianDialog = ({
         const owner = opening.owner();
         setSendingFor(owner);
         const outcome = await ownedGuardianSend<GuardianProducerAnswer>({ confirmEligible, onSettled }, childName, owner,
-            (transport) => inviteCoGuardian(childPatientId, { email, firstname, lastname, relationship, requestId }, transport));
+            (transport) => inviteCoGuardian(childPatientId, { email, firstname, lastname, relationship, requestId, guardianLinkId }, transport));
         // Only the opening that sent this settles it: a newer opening's busy state and messages are its own.
         setSendingFor((current) => (current === owner ? null : current));
         if (!owner.isCurrent()) return;
@@ -621,10 +626,7 @@ export const InviteCoGuardianDialog = ({
             const notice = invitationMailNotice(invitationMailOf(read.answer.invitation ?? 'queued'), sentTo);
             toast[notice.tone](notice.text);
             onInvited();
-            setOpen(false);
-            setFirstname('');
-            setLastname('');
-            setEmail('');
+            onDismiss();
             return;
         }
         if (read.kind === 'overtaken') request.forget(requestId);
@@ -634,14 +636,7 @@ export const InviteCoGuardianDialog = ({
 
     return (
         <>
-            {renderTrigger ? renderTrigger(() => openForm(() => setOpen(true))) : (
-            <Button type="button" variant="outline" size="sm" onClick={() => openForm(() => setOpen(true))}>
-                <Users className="mr-1 h-4 w-4" aria-hidden="true" />
-                Invite a co-guardian
-            </Button>
-            )}
-
-            <Dialog open={open} onOpenChange={(next) => { if (!next) { opening.retire(); setSendingFor(null); } setOpen(next); }}>
+            <Dialog open onOpenChange={(next) => { if (!next) { opening.retire(); onDismiss(); } }}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>Invite a co-guardian for {childName}</DialogTitle>

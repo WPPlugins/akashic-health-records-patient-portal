@@ -7,6 +7,7 @@ import { PaginatorConfig, usePaginatorServiceContext } from '../../services';
 import { AppSpinner } from '../index.ts';
 import { Button } from '../ui/button';
 import { useRereadOnReturn } from '../../hooks/useRereadOnReturn';
+import { SEARCH_INCOMPLETE_RELATION } from '../../utils/searchTruncation';
 import './Paginator.css';
 
 interface PaginatorProps<T> {
@@ -18,6 +19,8 @@ interface PaginatorProps<T> {
     /** What an empty result says while a search is typed, so a miss never reads as an empty list. */
     noMatchMessage?: string;
     emptySearchPageMessage?: string;
+    /** What an empty page says when more pages can be reached, even with no search term. */
+    emptyPageMessage?: string;
     loadingMessage?: string;
     showPageNumber?: boolean;
     /**
@@ -41,6 +44,7 @@ export const Paginator = <T,>({
                                   deniedMessage,
                                   noMatchMessage,
                                   emptySearchPageMessage,
+                                  emptyPageMessage,
                                   loadingMessage,
                                   showPageNumber = false,
                                   className,
@@ -53,11 +57,14 @@ export const Paginator = <T,>({
     const { items, bundle, pages, searchQuery, displaySearchQuery, canGoNext, canGoPrev, readFailure, refreshing, refreshFailed } = state;
     const { search, paginate, initializeFromUrl, retry, refreshCurrentPage } = actions;
     const reread = () => { void refreshCurrentPage(stateKey); };
-    const emptySearchPage = Boolean(!readFailure && emptySearchPageMessage && searchQuery.trim() && (canGoNext || canGoPrev));
-    const showNavigation = (items.length > 0 || emptySearchPage) && (canGoPrev || canGoNext);
+    const incompleteSearch = bundle?.link?.some(link => link.relation === SEARCH_INCOMPLETE_RELATION);
+    const continuingMessage = emptyPageMessage ?? (searchQuery.trim() ? emptySearchPageMessage : undefined);
+    const emptyPageCanNavigate = Boolean(!readFailure && continuingMessage && (canGoNext || canGoPrev));
+    const showNavigation = (items.length > 0 || emptyPageCanNavigate) && (canGoPrev || canGoNext);
     const showCurrentPage = showPageNumber && bundle !== null && !readFailure;
-    const emptyResultMessage = emptySearchPage
-        ? canGoNext ? emptySearchPageMessage : "No more matches."
+    const lastPageMessage = searchQuery.trim() ? "No more matches." : "No more results.";
+    const emptyResultMessage = emptyPageCanNavigate
+        ? canGoNext ? continuingMessage : lastPageMessage
         : noMatchMessage && displaySearchQuery.trim() ? noMatchMessage : emptyMessage;
     useRereadOnReturn(reread, Boolean(config.refreshOnReturn && current));
 
@@ -74,12 +81,16 @@ export const Paginator = <T,>({
                            placeholder={searchPlaceholder}/>
 
             {!loading && refreshing && <p className="ak-status-line" role="status">Refreshing list…</p>}
-            {!loading && refreshFailed && (
+            {!loading && !readFailure && (refreshFailed || incompleteSearch) && (
                 <div className="space-y-2">
                     <DismissibleAlert status="warning">
-                        Could not refresh this list. Showing the last results.
+                        {incompleteSearch
+                            ? 'Some matches could not be checked. Showing the results we found.'
+                            : 'Could not refresh this list. Showing the last results.'}
                     </DismissibleAlert>
-                    <Button type="button" variant="outline" onClick={reread}>Retry refresh</Button>
+                    <Button type="button" variant="outline" disabled={refreshing} onClick={reread}>
+                        {incompleteSearch ? 'Retry search' : 'Retry refresh'}
+                    </Button>
                 </div>
             )}
 

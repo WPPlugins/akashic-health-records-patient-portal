@@ -318,7 +318,10 @@ export const FhirCondition: React.FC<FhirConditionProps> = ({ conditionProfile, 
 
                         {canEditVisitBilling && clinicalDiagnosis && (billingEnabled || recorded) && (
                             <div className="mt-4 space-y-2">
-                                <h3 className="text-sm font-medium">ICD-10-CM billing diagnosis (optional)</h3>
+                                <h3 className="text-sm font-medium">Diagnosis code for insurance (ICD-10-CM)</h3>
+                                {billingEnabled && !recorded && (
+                                    <p className="ak-field-help">Insurance claims need a diagnosis code. You can still save the visit diagnosis without one.</p>
+                                )}
                                 <Controller control={control} name="visitBillingCode" render={({ field }) => {
                                     const selection = billingEdition
                                         ? billingPickerValue(field.value, clinicalDiagnosis.code, encounterReference, billingEdition)

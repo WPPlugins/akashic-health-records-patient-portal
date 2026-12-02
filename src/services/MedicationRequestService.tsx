@@ -1,4 +1,5 @@
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
+import { useInFlightPatientSearch } from '../hooks/useInFlightPatientSearch';
 import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import type { SaveTransport } from '../utils/saveOperation';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
@@ -107,7 +108,7 @@ export const useMedicationRequestService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchMedicationRequests = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<MedicationRequest>> => {
+    const readMedicationRequests = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<MedicationRequest>> => {
         return overlayHeldBundle('MedicationRequest', await fetchAllPagesAsBundle<MedicationRequest>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -118,6 +119,11 @@ export const useMedicationRequestService = () => {
             return get<Bundle<MedicationRequest>>(`${API_URL}/MedicationRequest?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<MedicationRequest>;
     }, [get]);
+
+    const searchMedicationRequests = useInFlightPatientSearch('MedicationRequest', readMedicationRequests);
+    const fetchMedicationRequests = useCallback((patient: Patient, options?: ReadOptions) =>
+        options ? readMedicationRequests(patient, options) : searchMedicationRequests(patient),
+    [readMedicationRequests, searchMedicationRequests]);
 
     const fetchMedicationRequestsWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<MedicationRequest>> => {
         const now = Date.now();
@@ -139,7 +145,7 @@ export const useMedicationRequestService = () => {
         let entries: MedicationRequest[];
 
         do {
-            bundle = await fetchMedicationRequests(patient);
+            bundle = await (forceReload || shouldReload || lastUpserted ? readMedicationRequests(patient) : searchMedicationRequests(patient));
             entries = unpackBundle(bundle);
             found = lastUpserted ? entries.some(e => e.id === lastUpserted) || isHeld('MedicationRequest', lastUpserted) : true;
 
@@ -162,7 +168,7 @@ export const useMedicationRequestService = () => {
         setListRead({ patientId: patient.id, startedAt: now });
 
         return bundle;
-    }, [fetchMedicationRequests, unpackBundle, lastUpserted, shouldReload]);
+    }, [readMedicationRequests, searchMedicationRequests, unpackBundle, lastUpserted, shouldReload]);
 
     const fetchMedicationRequest = useCallback(async (id: string): Promise<MedicationRequest> => {
         const cachedRequest = cacheOwner.isCurrent(cacheOwner.claimed) ? medicationRequestsList.find(request => request.id === id) : undefined;

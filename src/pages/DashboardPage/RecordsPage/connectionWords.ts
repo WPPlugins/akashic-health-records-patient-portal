@@ -31,7 +31,7 @@ export const connectionRecoveryWords = (connection: RecordsConnection): string |
 };
 
 export const systemName = (named: { vendorDisplay: string; environmentLabel: string }): string =>
-  named.vendorDisplay + " · " + named.environmentLabel;
+  named.vendorDisplay + " · " + (named.environmentLabel === "athenaOne preview" ? "athenaOne test system" : named.environmentLabel);
 
 /**
  * How a search result reads: a clinic found under its health system is named first, then where it is and the system it
@@ -44,15 +44,16 @@ export const foundAs = (issuer: { vendorDisplay: string; environmentLabel: strin
   // Epic asks how long to share before its Continue does anything, and patients stalled there.
   const epicSteps = issuer.vendorDisplay === "Epic" ? ["After you sign in, choose how long to share, then press Continue."] : [];
   if (!match && issuer.anyPractice) return { title: systemName(issuer), lines: ["For practices that use " + issuer.vendorDisplay + ". You choose your practice after you sign in."] };
+  const recordsSystem = "Uses " + issuer.vendorDisplay + " for records.";
   // A practice under a shared sign-in: the person signs in once, then picks this practice there.
   if (match?.sharedSignIn) return { title: match.name, lines: [...(match.place ? [match.place] : []),
-    "Sign in with your " + (match.portal ?? issuer.vendorDisplay) + " patient portal account, then choose this practice.", ...slip] };
+    recordsSystem, "Sign in with your " + (match.portal ?? issuer.vendorDisplay) + " patient portal account, then choose this practice.", ...slip] };
   if (!match || (!match.partOf && !match.place && match.name === issuer.environmentLabel)) return { title: systemName(issuer), lines: [...epicSteps, ...slip] };
   return { title: match.name, lines: [
     ...(match.place ? [match.place] : []),
     ...(match.partOf ? ["Part of " + match.partOf + "."] : []),
     // A practice titled by its own name does not show the vendor in its title, so the line names it.
-    "Records system: " + issuer.vendorDisplay,
+    recordsSystem,
     ...epicSteps,
     ...slip,
   ] };
@@ -62,6 +63,13 @@ export const foundAs = (issuer: { vendorDisplay: string; environmentLabel: strin
 export const offerKey = (issuer: { issuerId: string; match?: CatalogueMatch }): string =>
   issuer.match?.sharedSignIn ? issuer.issuerId + "|" + issuer.match.name + "|" + (issuer.match.place ?? "") : issuer.issuerId;
 
+const PATIENT_CATEGORY_WORDS: Readonly<Record<string, string>> = {
+  "encounter-diagnosis": "diagnoses from visits",
+  "problem-list-item": "health problems listed in your record",
+  "social-history": "health habits and history",
+  "vital-signs": "vital signs such as blood pressure",
+};
+
 /**
  * The record types a grant lets Akashic bring in, read exactly as a retrieval reads them. A type brought in only in some
  * categories is listed with them, never as the whole type.
@@ -69,7 +77,7 @@ export const offerKey = (issuer: { issuerId: string; match?: CatalogueMatch }): 
 export const readableTypes = (scopes: readonly string[]): string[] =>
   grantedTypes(scopes).map((type) => {
     const categories = grantedCategories(scopes, type);
-    return categories.length ? kindWords(type) + " (" + categoryWords(categories) + ")" : kindWords(type);
+    return categories.length ? kindWords(type) + " (" + categoryWords(categories, PATIENT_CATEGORY_WORDS) + ")" : kindWords(type);
   });
 
 /** Access granted in a form Akashic cannot use yet, named so its absence is not mistaken for a refusal. */

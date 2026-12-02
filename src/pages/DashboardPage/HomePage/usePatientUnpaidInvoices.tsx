@@ -46,6 +46,7 @@ export type UnpaidInvoice = {
 
 export type UnpaidInvoices = {
   invoices: UnpaidInvoice[];
+  canPay: boolean;
   /** False when a practice or a page could not be read: bills may be missing, so no count or total is exact. */
   complete: boolean;
 };
@@ -88,6 +89,7 @@ const usePatientUnpaidInvoicesLoad = (): { unpaid: UnpaidInvoices | undefined; c
   const patientId = patientState?.id;
   // Only someone who may see this patient's bills asks for them; until that is known nothing is read.
   const readable = billing.answered && billing.canView;
+  const canPay = billing.canPay;
   const patientsHost = isOrglessPatientsHost();
 
   // The patients host names no practice, so its bills are read practice by practice, each with its owner.
@@ -147,8 +149,8 @@ const usePatientUnpaidInvoicesLoad = (): { unpaid: UnpaidInvoices | undefined; c
     const invoices = issued
       .map((invoice) => unpaidFrom(invoice, ledgers.get(invoice.id as string) as RowLedger, source.practiceNames?.get(invoice.id as string)))
       .filter((invoice) => invoice.amountCents === undefined || invoice.amountCents > 0);
-    return { invoices, complete: source.complete };
-  }, [readable, source, issued, ledgers]);
+    return { invoices, complete: source.complete, canPay };
+  }, [readable, source, issued, ledgers, canPay]);
 
   // Only an answered "no" leaves bills out of what the home may claim; an unknown right is still being read.
   const check = useMemo((): PatientBillsCheck => {

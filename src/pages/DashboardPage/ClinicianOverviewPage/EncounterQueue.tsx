@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import type { ClinicalTier } from '../../../utils/roleTier';
-import { encounterHasRoom, statusToBucket, type BucketKey, type QueueItem } from './encounterLifecycle';
+import { dayBucketFor, type BucketKey, type QueueItem } from './encounterLifecycle';
 import { ModalityBadge } from './queueItemDisplay';
 // / auth-consent Slice A. Both imported from the RECEPTIONIST page on purpose: they are
 // already generic (a status in, a badge out) and a second copy of "is this patient authorized?" is
@@ -85,7 +85,7 @@ export const groupQueueByBucket = (
   map['past-start'] = [];
   // Rooming staff have no Seen today: a provider's tally of finished work is not theirs (deck).
   for (const item of items) {
-    const bucket = statusToBucket(item.status, tier, encounterHasRoom(item.encounter), rooming);
+    const bucket = dayBucketFor(item, tier, rooming);
     const pastStart = bucket === 'later' && Date.parse(item.atISO ?? '') <= now;
     map[pastStart ? 'past-start' : bucket]?.push(item);
   }
@@ -115,6 +115,9 @@ export const elapsedLabelFor = (iso?: string): string | undefined => {
 // A visit's state beside its row: the shared row state words, coloured, with no fill. A scheduled row has
 // none, because its time already leads the row.
 const RowState: React.FC<{ item: QueueItem }> = ({ item }) => {
+  if (item.appointment?.status === 'fulfilled' && item.status !== 'finished') {
+    return <span className="ak-row__state ak-row__state--good">Appointment completed</span>;
+  }
   if (item.status === 'in-progress') {
     const elapsed = elapsedLabelFor(item.encounter?.period?.start);
     return <span className="ak-row__state ak-row__state--warn tabular-nums">{elapsed ?? 'active'}</span>;
@@ -214,6 +217,7 @@ interface Props {
   selectedKey?: string;
   onSelect: (item: QueueItem) => void;
   collapsed?: boolean;
+  countsAvailable?: boolean;
   onExpand?: () => void;
   /**
  * Collapse the queue back to the rail. Supplied only while an encounter is open - otherwise there is
@@ -257,7 +261,7 @@ interface Props {
   now?: number;
 }
 
-export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, collapsed, onExpand, onCollapse, tier = 'provider', taskCountByRowKey = {}, patientNames, rooming: roomsInUse = true, virtualLocationId, now }) => {
+export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, collapsed, countsAvailable = true, onExpand, onCollapse, tier = 'provider', taskCountByRowKey = {}, patientNames, rooming: roomsInUse = true, virtualLocationId, now }) => {
   const buckets = queueBucketsFor(tier, roomsInUse);
 
   // / Slice A - the clinician's queue had NO authorization awareness at all, so a patient who
@@ -265,7 +269,7 @@ export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, 
   // return below: hooks must run unconditionally, and the status is wanted the moment the queue
   // expands anyway. The hook dedups per patient, so a patient on two rows costs one read.
   const orgAuthorizationStatusByPatientId = useOrgAuthorizationStatusByPatient(
-    useMemo(() => items.map((queueItem) => queueItem.patientId), [items]),
+    useMemo(() => countsAvailable ? items.map((queueItem) => queueItem.patientId) : [], [countsAvailable, items]),
   );
 
   const byBucket = useMemo(() => groupQueueByBucket(items, buckets, tier, now, roomsInUse), [items, buckets, tier, now, roomsInUse]);
@@ -285,7 +289,7 @@ export const EncounterQueue: React.FC<Props> = ({ items, selectedKey, onSelect, 
         className="ak-clinday__rail ak-card ak-card--panel w-full flex flex-col gap-3 items-center py-3"
       >
         <ChevronRight aria-hidden="true" className="ak-clinday__rail-chevron w-4 h-4 text-ink-muted" />
-        {visibleBuckets.map((bucket) => {
+        {countsAvailable && visibleBuckets.map((bucket) => {
           const count = byBucket[bucket.key].length;
           return (
             <span key={bucket.key} className="flex flex-col items-center gap-1" title={`${bucket.title}: ${count}`}>

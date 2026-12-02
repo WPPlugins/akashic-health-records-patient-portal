@@ -49,15 +49,16 @@ interface ThreadUpdateNotice {
 // CommunicationRequest-anchored patient/direct message store. Fetches the thread on mount (server gates
 // read access) and live-appends via the existing Communication WS channels, filtered to this thread id.
 // `threadIdOverride`: a private 1:1 sub-thread of the same team (`collabprivate#...`), read and live-updated the same way.
-// `followMembership`: read the open thread again every 30 seconds while it is seen and when it is seen again, so a
-// removal shows without a reload. Off for readers whose admission is decided elsewhere.
+// `followMembership`: recheck this thread while it is visible and when it becomes visible again.
+// Readers can choose a shorter interval to catch a missed notice, even on an open socket.
 export const useCollaborationTeamThreadMessages = (
     teamId: string | null,
     variant: 'public' | 'aside' = 'public',
     threadIdOverride: string | null = null,
-    { followMembership = false, pollOnlyWhenDisconnected = false }: {
+    { followMembership = false, rereadIntervalMs, catchUpOnSocketOpen = false }: {
         followMembership?: boolean;
-        pollOnlyWhenDisconnected?: boolean;
+        rereadIntervalMs?: number;
+        catchUpOnSocketOpen?: boolean;
     } = {},
 ) => {
     const { fetchCommunicationByThread, getCommunicationThreadId } = useCommunicationServiceContext();
@@ -186,8 +187,7 @@ export const useCollaborationTeamThreadMessages = (
             if (!signal.aborted && openingRef.current === at) noteParticipation(at, "unconfirmed");
         }
     }, [refetch, noteParticipation]);
-    const shouldPoll = followMembership && (!pollOnlyWhenDisconnected || !isConnected);
-    useRereadWhileSeen(shouldPoll && Boolean(threadId) && !refused, recheck);
+    useRereadWhileSeen(followMembership && Boolean(threadId) && !refused, recheck, rereadIntervalMs);
 
     const socket = useRef({ connected: isConnected, opening });
     useEffect(() => {
@@ -195,11 +195,11 @@ export const useCollaborationTeamThreadMessages = (
         socket.current = { connected: isConnected, opening };
         // A reply can arrive before the first socket opens or during an outage. The socket does not replay notices.
         const opened = isConnected && !previous.connected;
-        if (!pollOnlyWhenDisconnected || !followMembership || !threadId || refused || !opened || previous.opening !== opening) return;
+        if (!catchUpOnSocketOpen || !followMembership || !threadId || refused || !opened || previous.opening !== opening) return;
         const controller = new AbortController();
         void recheck(controller.signal).finally(() => controller.abort());
         return () => controller.abort();
-    }, [isConnected, opening, pollOnlyWhenDisconnected, followMembership, threadId, refused, recheck]);
+    }, [isConnected, opening, catchUpOnSocketOpen, followMembership, threadId, refused, recheck]);
 
     /**
      * A send, owned by the opening it was pressed in: its answer is used, and its refusal settles participation, only

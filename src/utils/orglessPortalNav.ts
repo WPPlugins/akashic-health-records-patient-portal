@@ -1,6 +1,5 @@
-// Destinations that act inside a practice. The org-less patient portal has none, so they live on each
-// practice's own portal, reached from My practices. The record is not one of them: it is the patient's
-// own, and its reads are served without a practice.
+// Destinations filtered on the personal portal. Most belong to a practice's portal. The exceptions
+// below open when the personal account or caregiver permissions support them.
 export const PRACTICE_BOUND_NAV_IDS = new Set([
   "appointments", "messages", "related-persons", "tasks", "care-plans", "goals",
   "collaboration-teams", "invoices",
@@ -13,15 +12,15 @@ export const PRACTICE_BOUND_NAV_IDS = new Set([
 export const familyOpensOnOrglessPortal = (isPatient: boolean, helpsSomeone: boolean): boolean =>
   isPatient || helpsSomeone;
 
-// Patients reach their own bills and forms practice by practice on the personal portal.
-export const ownBillsOpenOnOrglessPortal = (isPatient: boolean, actingForSomeone: boolean): boolean =>
+// Self-service doors for a patient using their own account.
+export const ownPatientDoorsOpenOnOrglessPortal = (isPatient: boolean, actingForSomeone: boolean): boolean =>
   isPatient && !actingForSomeone;
 
 export const shownOnOrglessPortal = (
-  id: string, familyOpens: boolean, ownBillsOpen = false,
+  id: string, familyOpens: boolean, ownPatientDoorsOpen = false,
   caregiver?: { sharedBills: boolean; delegatedAppointments: boolean },
 ): boolean => !PRACTICE_BOUND_NAV_IDS.has(id)
   || (id === "related-persons" && familyOpens)
-  || (id === "invoices" && (ownBillsOpen || caregiver?.sharedBills === true))
+  || (id === "invoices" && (ownPatientDoorsOpen || caregiver?.sharedBills === true))
   || (id === "appointments" && caregiver?.delegatedAppointments === true)
-  || (id === "tasks" && ownBillsOpen);
+  || ((id === "tasks" || id === "collaboration-teams") && ownPatientDoorsOpen);

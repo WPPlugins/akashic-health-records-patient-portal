@@ -1,4 +1,5 @@
-import type { AppointmentParticipant, Location, PractitionerRole, Reference, Schedule } from 'fhir/r4';
+import type { AppointmentParticipant, HealthcareService, Location, PractitionerRole, Reference, Schedule } from 'fhir/r4';
+import { isOrgWideRole } from '../locationAssignments';
 import { isSiteLocation } from '../roomLocation';
 import { getScheduleLocationReferences, scheduleHasOwnHours } from '../scheduleLocations';
 import { firstPhysicalSite } from './physicalSite';
@@ -10,6 +11,22 @@ const idOf = (ref: Reference): string | undefined => ref.reference?.split('/').p
 export const deskScheduleLocationRefs = (schedule: Schedule, role?: PractitionerRole): Reference[] => {
     const actors = getScheduleLocationReferences(schedule);
     return actors.length || scheduleHasOwnHours(schedule) ? actors : role?.location ?? [];
+};
+
+export const deskVisitSiteOptions = (locations: Location[], role?: PractitionerRole, service?: HealthcareService) => {
+    const roleSites = new Set(role?.location?.map(idOf));
+    const serviceSites = new Set(service?.location?.map(idOf));
+    const orgWide = isOrgWideRole(role);
+    return locations.filter((site): site is Location & { id: string } => Boolean(
+        site.id && site.status !== 'inactive' && isSiteLocation(site)
+        && (orgWide || roleSites.has(site.id))
+        && (!serviceSites.size || serviceSites.has(site.id)),
+    ));
+};
+
+export const deskVisitSiteChoice = (options: readonly { id: string }[], selected: string): string => {
+    if (options.some((site) => site.id === selected)) return selected;
+    return options.length === 1 ? options[0].id : '';
 };
 
 /** An explicitly chosen All locations block carries a site only if the desk chose a physical one. */

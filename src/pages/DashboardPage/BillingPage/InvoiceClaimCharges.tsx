@@ -13,7 +13,7 @@ import { useSaveScope, type SaveTransport } from '../../../utils/saveOperation';
 import { FHIR_ID, type StediClaimFixture } from '../../../utils/stediTestFixture';
 import { ClaimProcedureInput } from './ClaimProcedureInput';
 import { StediTestClaimStatus, type ClaimSendReview } from './StediTestClaimStatus';
-import { ProductInvoiceClaim, type ProductClaimReview } from './ProductInvoiceClaim';
+import { ProductInvoiceClaim, type ProductClaimReview, type RenderingNpiIssue } from './ProductInvoiceClaim';
 
 type ClaimFields = {
     procedure?: ClaimProcedure;
@@ -46,6 +46,7 @@ type VisitOptions = { encounter: VisitChoice; appointments?: VisitChoice[]; unav
 type ClaimReview = {
     mode?: 'test'; invoiceId?: string; invoiceVersion?: string;
     primary: Diagnosis; lines: { lineId: string; sequence: number; fields: ClaimFields }[];
+    renderingNpiIssue?: RenderingNpiIssue;
 };
 
 // The fixture sends to the synthetic claims payer even when the eligibility test uses another payer.
@@ -245,10 +246,12 @@ export function InvoiceClaimCharges({ invoiceId, practiceId, invoice, testClaim,
         }
     };
 
+    const checkRenderingNpi = Boolean(productClaim?.canSubmit && !testClaim);
     const readReview = useCallback((invoiceVersion: string, lines: string[], primaryConditionId: string, transport: SaveTransport) => {
         const query = new URLSearchParams({ invoiceVersion, lines: lines.join(','), primaryConditionId });
+        if (checkRenderingNpi) query.set('checkRenderingNpi', 'true');
         return get<ClaimReview>(url + '?' + query, { ...transport, organizationId: practiceId, cache: 'no-store' });
-    }, [get, practiceId, url]);
+    }, [checkRenderingNpi, get, practiceId, url]);
 
     const preview = async () => {
         if (!data?.invoiceVersion || draftChanged || busy) return;
@@ -295,11 +298,12 @@ export function InvoiceClaimCharges({ invoiceId, practiceId, invoice, testClaim,
                 || line.fields.appointmentId !== visitId || line.fields.encounterId !== encounterId)) return;
         const lineIds = review.lines.map(line => line.lineId);
         const primaryConditionId = review.primary.id;
-        return { invoiceVersion: version, visitId, primaryConditionId, lineIds,
+        return { invoiceVersion: version, visitId, primaryConditionId, lineIds, renderingNpiIssue: review.renderingNpiIssue,
             verify: async transport => JSON.stringify(await readReview(version, lineIds, primaryConditionId, transport)) === JSON.stringify(review) };
     }, [amounts, busy, data?.invoiceVersion, data?.status, draftChanged, invoice, productClaim?.canSubmit, readReview, review]);
 
     const currentVisit = visit?.encounter.id === selectedEncounterId ? visit : undefined;
+    const missingDiagnosisCode = currentVisit?.diagnoses.length === 0;
     const firstServiceDay = localServiceDay(currentVisit?.encounter.start, fields.serviceTimeZone);
     const lastServiceDay = localServiceDay(currentVisit?.encounter.end, fields.serviceTimeZone);
     const line = selectedCharge ? data?.lines.find(item => editKey(item) === selectedCharge) : undefined;
@@ -333,6 +337,13 @@ export function InvoiceClaimCharges({ invoiceId, practiceId, invoice, testClaim,
                 {error && <div role="alert" className="ak-notice ak-notice--error">{error}</div>}
                 {saved && <p role="status">Claim details saved.</p>}
                 {!data && busy && <p role="status">Loading charge details…</p>}
+                {missingDiagnosisCode && (
+                    <p className="ak-notice" id={`${helpId}-diagnosis`} role="status">
+                        This visit has no diagnosis code for insurance. Ask the clinician to add an ICD-10-CM code to the visit record before reviewing the claim.
+                        {draftChanged && ' Press Save claim details or Discard unsaved changes first.'}
+                        {' '}Then press Reload charges.
+                    </p>
+                )}
                 <button type="button" className="btn btn-blue-ghost justify-self-start" disabled={busy || draftChanged}
                     onClick={() => { void load(selectedCharge); onRefreshInvoice(); }}>Reload charges</button>
 
@@ -418,7 +429,7 @@ export function InvoiceClaimCharges({ invoiceId, practiceId, invoice, testClaim,
                                 {visitChoices.some(item => item.ambiguous) && <p>Some appointments have matching or missing dates. Check the visit record before choosing.</p>}
                                 <label className="block space-y-1">
                                     <span className="ak-label">Add diagnosis code (ICD-10-CM)</span>
-                                    <select className="ak-input w-full" value="" disabled={!selectedVisit || chosenDiagnoses.length >= 4}
+                                    <select className="ak-input w-full" value="" disabled={missingDiagnosisCode || !selectedVisit || chosenDiagnoses.length >= 4}
                                         aria-describedby={`${helpId}-diagnosis`}
                                         onChange={event => edit({ diagnosisIds: [...chosenDiagnoses, event.target.value], confirmed: false })}>
                                         <option value="">{currentVisit.diagnoses.length ? 'Choose a diagnosis code' : 'No diagnosis codes available'}</option>
@@ -426,15 +437,9 @@ export function InvoiceClaimCharges({ invoiceId, practiceId, invoice, testClaim,
                                             <option key={item.id} value={item.id}>{item.code}</option>)}
                                     </select>
                                 </label>
-                                <p className="ak-field-help" id={`${helpId}-diagnosis`}>
-                                    {currentVisit.diagnoses.length ? 'Add diagnoses in the order they should appear on the claim.' : (
-                                        <>
-                                            Ask the clinician to add an ICD-10-CM code to a diagnosis on the visit record.
-                                            {draftChanged && ' Press Save claim details or Discard unsaved changes first.'}
-                                            {' '}Then press Reload charges.
-                                        </>
-                                    )}
-                                </p>
+                                {!missingDiagnosisCode && (
+                                    <p className="ak-field-help" id={`${helpId}-diagnosis`}>Add diagnoses in the order they should appear on the claim.</p>
+                                )}
                                 <ol className="list-decimal space-y-1 pl-6">
                                     {chosenDiagnoses.map(id => {
                                         const diagnosis = currentVisit.diagnoses.find(item => item.id === id);
@@ -545,6 +550,13 @@ export function InvoiceClaimCharges({ invoiceId, practiceId, invoice, testClaim,
                             onClick={() => void preview()}>{testClaim ? 'Review test claim' : 'Review claim charges'}</button>
                         {review && <div role="status" className="space-y-2">
                             <p>{testClaim ? 'Test claim reviewed.' : 'Charges reviewed.'} Primary diagnosis {review.primary.code}.</p>
+                            {review.renderingNpiIssue?.kind === 'missing' && <p>
+                                {review.renderingNpiIssue.name || 'The clinician who provided care'} needs a valid NPI.
+                                {' '}Open their NPI tab in Staff to add or correct it. Then review the charges again.
+                            </p>}
+                            {review.renderingNpiIssue?.kind === 'unconfirmed' && <p>
+                                We couldn’t check the NPI for the clinician on this visit. Confirm the clinician, then review the charges again.
+                            </p>}
                             {matchesFixture && <dl className="ak-facts">
                                 <div className="ak-facts__item"><dt>Test payer</dt><dd>{testClaimPayer.name}</dd></div>
                                 <div className="ak-facts__item"><dt>Payer ID</dt><dd>{testClaimPayer.id}</dd></div>

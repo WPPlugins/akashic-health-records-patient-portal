@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useDirtyReport } from "../../../hooks/useDirtyReport";
 import type { Organization } from "fhir/r4";
 import { Button } from "../../../components/ui/button";
 import { RadioControl } from "../../../components/ui/radio-control";
+import { useAuthServiceContext } from "../../../services/AuthService";
 import { useOrganizationServiceContext } from "../../../services/OrganizationService";
 import { environment } from "../../../environments/environment";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
@@ -10,7 +12,6 @@ import { isSaveRetired, outcomeUnknown, TIMED_OUT_MAY_HAVE_SAVED, useSaveScope, 
 import {
   expectedVersionOf,
   isDeclarationChanged,
-  onFileVersion,
   PART2_STATUS_LABELS,
   readPart2OnFile,
   type Part2OnFile,
@@ -19,7 +20,7 @@ import {
 
 
 const STATUS_OPTIONS = [
-  { value: "part2", label: "A Part 2 program: this practice runs a federally assisted substance use disorder program" },
+  { value: "part2", label: "A Part 2 program" },
   { value: "not-part2", label: "Not a Part 2 program" },
   { value: "mixed", label: "Mixed: some of this practice's programs are Part 2 programs and some are not" },
 ];
@@ -65,7 +66,9 @@ const reconcileRead = (onFile: Part2OnFile, receipt: WriteReceipt): "current" | 
 };
 
 const describe = (onFile: Part2OnFile): string => {
-  if (onFile.kind === "none") return "No declaration is on file. Until one is, no record is released as this practice's own.";
+  if (onFile.kind === "none") {
+    return "No declaration is on file. Records made before you declare your status are left out when a patient shares with a code. Save your status for new records.";
+  }
   if (onFile.kind === "unusable") return "A declaration is on file but cannot be read, so it is not used. Save a new one.";
   const { declaration } = onFile;
   return [
@@ -76,15 +79,20 @@ const describe = (onFile: Part2OnFile): string => {
 };
 
 /**
- * The practice administrator says whether this practice's programs are 42 CFR Part 2 programs. Nothing is chosen for
- * them. The opening, its read and its save belong to this practice and this viewer: a change of either retires them.
- * The save re-reads first and refuses if the declaration changed since it was shown, then reads back what was stored.
+ * The form shows the declaration on file. The practice administrator chooses any changes.
+ * The server checks the version the administrator saw. The form then reads back the stored answer.
  */
-const Part2DeclarationSection = ({ organizationId }: { organizationId: string }) => {
+const Part2DeclarationSection = ({ organizationId, onSaved, onDirtyChange }: {
+  organizationId: string;
+  onSaved?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+}) => {
+  const { setWpOrganization } = useAuthServiceContext();
   const { fetchOrganizationAsCaller, declarePart2Program } = useOrganizationServiceContext();
   const [stored, setStored] = useState<Read>({ owner: "", state: "reading" });
   const [answer, setAnswer] = useState<Answer>(NO_ANSWER);
-  const [saving, setSaving] = useState(false);
+  const [savePhase, setSavePhase] = useState<"saving" | "checking">();
+  const saving = savePhase !== undefined;
   const [outcome, setOutcome] = useState<Outcome>();
   const [generation, setGeneration] = useState(0);
   const confirmedWrite = useRef<WriteReceipt>();
@@ -92,27 +100,31 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
     confirmedWrite.current = undefined;
     setStored({ owner: "", state: "reading" });
     setAnswer(NO_ANSWER);
-    setSaving(false);
+    setSavePhase(undefined);
     setOutcome(undefined);
     setGeneration((g) => g + 1);
   });
   const read: Read = stored.owner === organizationId ? stored : { owner: organizationId, state: "reading" };
 
-  const publishRead = useCallback((owner: string, onFile: Part2OnFile, preserveOutcome = false) => {
+  const publishRead = useCallback((owner: string, organization: Organization, preserveOutcome = false) => {
+    const onFile = readPart2OnFile(organization);
     const receipt = confirmedWrite.current?.owner === owner ? confirmedWrite.current : undefined;
     const settled = receipt ? reconcileRead(onFile, receipt) : undefined;
     if (receipt && settled === "unconfirmed") {
       setStored({ owner, state: "unavailable" });
       setOutcome({ kind: "saved-unconfirmed", version: receipt.version });
-      return;
+      return false;
     }
     setStored({ owner, state: "read", onFile });
+    setAnswer(NO_ANSWER);
+    if (organization.id === owner) setWpOrganization(organization);
     if (receipt && !preserveOutcome) {
       setOutcome(settled === "superseded" && onFile.kind === "declared"
         ? { kind: "superseded", version: receipt.version, currentVersion: onFile.declaration.version }
         : { kind: "saved", version: receipt.version });
     }
-  }, []);
+    return settled === "current";
+  }, [setWpOrganization]);
 
   const readOrganization = useCallback(
     (operation: SaveOperation) =>
@@ -130,7 +142,7 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
     const operation = scope.start();
     const owner = ownerNow.current;
     readNow.current(operation).then(
-      (organization: Organization) => { if (operation.belongs()) publishRead(owner, readPart2OnFile(organization)); },
+      (organization: Organization) => { if (operation.belongs()) publishRead(owner, organization); },
       (error: unknown) => { if (!isSaveRetired(error) && operation.belongs()) setStored({ owner, state: "unavailable" }); },
     );
     return () => operation.retire();
@@ -144,41 +156,41 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
   };
 
   const ended = outcome?.kind === "unconfirmed";
-  const complete = !!answer.status && !!answer.covers;
-  const canSave = read.state === "read" && complete && !saving && !ended;
+  const onFile = read.state === "read" && read.onFile.kind === "declared" ? read.onFile.declaration : undefined;
+  const storedAnswer: Answer = onFile
+    ? { status: onFile.status, covers: onFile.coversAllPrograms ? "yes" : "no" }
+    : NO_ANSWER;
+  const draft = { ...storedAnswer, ...answer };
+  const changed = draft.status !== storedAnswer.status || draft.covers !== storedAnswer.covers;
+  const canSave = read.state === "read" && !!draft.status && !!draft.covers && changed && !saving && !ended;
+  useDirtyReport(changed, onDirtyChange);
 
   const save = async () => {
-    if (!canSave || read.state !== "read" || !answer.status || !answer.covers) return;
-    const shown = onFileVersion(read.onFile);
+    const { status, covers } = draft;
+    if (!canSave || read.state !== "read" || !status || !covers) return;
+    const expectedVersion = expectedVersionOf(read.onFile);
     const operation = scope.start();
-    setSaving(true);
+    setSavePhase("saving");
     setOutcome(undefined);
     try {
-      // The declaration this answer was given against must still be the one on file.
-      const current = readPart2OnFile(await readOrganization(operation));
-      if (onFileVersion(current) !== shown) {
-        setStored({ owner: organizationId, state: "read", onFile: current });
-        setAnswer(NO_ANSWER);
-        setOutcome({ kind: "moved" });
-        return;
-      }
+      // The audited writer rejects an answer based on an older declaration version.
       const result = await operation.step(() => declarePart2Program({
-        status: answer.status as Part2Status,
-        coversAllPrograms: answer.covers === "yes",
-        expectedVersion: expectedVersionOf(current),
+        status,
+        coversAllPrograms: covers === "yes",
+        expectedVersion,
       }, operation.transport), true);
-      setAnswer(NO_ANSWER);
       if (!result || typeof result.version !== "string" || !result.version) {
         setStored({ owner: organizationId, state: "unavailable" });
         setOutcome({ kind: "unconfirmed" });
         return;
       }
       // A later reload cannot present a version older than this confirmed write as current.
-      confirmedWrite.current = { owner: organizationId, version: result.version, answer: { ...answer } };
+      confirmedWrite.current = { owner: organizationId, version: result.version, answer: { status, covers } };
+      setSavePhase("checking");
       // What is stored now, read back rather than assumed from the answer.
       try {
-        const committed = readPart2OnFile(await readOrganization(operation));
-        publishRead(organizationId, committed);
+        const committed = await readOrganization(operation);
+        if (operation.belongs() && publishRead(organizationId, committed)) onSaved?.();
       } catch (error) {
         if (isSaveRetired(error) || !operation.belongs()) return;
         setStored({ owner: organizationId, state: "unavailable" });
@@ -192,7 +204,7 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
         setOutcome({ kind: "moved" });
         setStored({ owner: organizationId, state: "reading" });
         try {
-          publishRead(organizationId, readPart2OnFile(await readOrganization(operation)), true);
+          publishRead(organizationId, await readOrganization(operation), true);
         } catch (readError) {
           if (!isSaveRetired(readError) && operation.belongs()) setStored({ owner: organizationId, state: "unavailable" });
         }
@@ -201,7 +213,7 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
       if (outcomeUnknown(error)) setOutcome({ kind: "unconfirmed" });
       else setOutcome({ kind: "refused", message: relayServerFailure(error, "The declaration could not be saved. Nothing was changed.") });
     } finally {
-      if (operation.belongs()) setSaving(false);
+      if (operation.belongs()) setSavePhase(undefined);
       operation.retire();
     }
   };
@@ -209,10 +221,8 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
   return (
     <div className="flex flex-col gap-4">
       <div className="ak-card__description flex flex-col gap-1">
-        <p>Tell us whether your practice runs a substance use treatment program covered by 42 CFR Part 2.</p>
-        <p>This answer applies to all records created by your practice.</p>
-        <p>Records from other providers keep their own privacy protections.</p>
-        <p>Akashic checks sharing permission separately.</p>
+        <p>Part 2 is a federal privacy rule for certain drug or alcohol treatment programs. Choose the answer that applies to your practice.</p>
+        <p>Akashic uses this answer for new records. Older records keep their existing sharing limits.</p>
       </div>
 
       <section aria-label="On file" className="ak-card ak-card--panel ak-card--muted ak-card--flat flex flex-col gap-1">
@@ -232,17 +242,18 @@ const Part2DeclarationSection = ({ organizationId }: { organizationId: string })
       <RadioControl
         label="Is this practice a Part 2 program?"
         options={STATUS_OPTIONS}
-        selected={answer.status ?? ""}
-        disabled={saving || ended}
+        selected={draft.status ?? ""}
+        disabled={saving || ended || read.state !== "read"}
         onChange={(value) => setAnswer((a) => ({ ...a, status: value as Part2Status }))}
       />
       <RadioControl
         label="Does this answer cover every program this practice runs?"
         options={COVERAGE_OPTIONS}
-        selected={answer.covers ?? ""}
-        disabled={saving || ended}
+        selected={draft.covers ?? ""}
+        disabled={saving || ended || read.state !== "read"}
         onChange={(value) => setAnswer((a) => ({ ...a, covers: value as "yes" | "no" }))}
       />
+      {savePhase && <p role="status">{savePhase === "saving" ? "Saving your answer…" : "Checking the answer on file…"}</p>}
       {outcome?.kind === "saved" && (
         <div className="ak-notice ak-notice--success" role="status">
           <span className="ak-notice__description">Saved. Version {outcome.version} is on file, as shown above.</span>

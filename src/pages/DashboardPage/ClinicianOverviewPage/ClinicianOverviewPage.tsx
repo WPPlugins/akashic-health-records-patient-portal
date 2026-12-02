@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useReminderClearance } from '../../../components/Chat/useReminderClearance';
 import type { Encounter, Organization, Patient } from 'fhir/r4';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { readOpenVisit } from './openVisitState';
 import { useAuthServiceContext } from '../../../services/AuthService';
 import { usePatientServiceContext } from '../../../services/PatientService';
@@ -34,11 +34,13 @@ import { usePatientNamesByIds } from '../../../hooks/useAppointmentPatientNames'
 import { useContainerWidth } from '../../../hooks/useContainerWidth';
 import { nextCandidateKey, selectionAfterQueueChange, RETURNING_TO_VISIT } from './nextCandidate';
 import { usePatientTaskTallies } from '../../../hooks/usePatientTaskTallies';
+import { useReleaseTodayReadsAfterPaint, useTodayQueueStartup } from '../../../hooks/useTodayQueueStartup';
+import { useInFlightPatientSearch } from '../../../hooks/useInFlightPatientSearch';
+import { viewerEpoch } from '../../../utils/writeThroughHold';
 import { useAppointmentPatientNames } from '../../../hooks/useAppointmentPatientNames';
 import { useActiveEncounterContext } from './ActiveEncounterContext';
 import { deriveStatus, type QueueItem } from './encounterLifecycle';
 import { usePracticeRoomingRead } from './usePracticeRooming';
-import { useFhirLocations } from '../../../hooks/useFhirLocations';
 import { onlyVirtual } from '../../../utils/roomLocation';
 import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
 
@@ -144,6 +146,14 @@ const ClinicianOverviewPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { fetchPatient, setEncounterState, setPatientState } = usePatientServiceContext();
+  const readQueuePatient = useCallback(async ({ id }: { id: string }) => {
+    const viewer = viewerEpoch();
+    const patient = await fetchPatient(id, false, undefined, true);
+    if (viewerEpoch() !== viewer || patient?.id !== id) throw new Error('The patient read no longer belongs to this view.');
+    return patient;
+  }, [fetchPatient]);
+  const sharedQueuePatient = useInFlightPatientSearch('Patient', readQueuePatient);
+  const fetchQueuePatient = useCallback((id: string) => sharedQueuePatient({ id }), [sharedQueuePatient]);
   const { fetchEncounter } = useEncounterServiceContext();
   // Tier defaults from the active role's primary coding, but is a view-only toggle the user can flip -
   // it grants no permissions, it only changes which queue buckets/actions/focus panel render.
@@ -172,7 +182,22 @@ const ClinicianOverviewPage: React.FC = () => {
   const [tier, setTier] = useState<ClinicalTier>(defaultTier);
   useEffect(() => setTier(defaultTier), [defaultTier]); // reset to the role's default when the active role changes
 
-  const { queue, loading, error, errorIsRetryable, refresh, noteLocalEncounter } = useClinicianDay(tier === 'support' ? 'practice' : 'own');
+  const { active: openEncounter, setActive, clearActive } = useActiveEncounterContext();
+  const requestedVisit = readOpenVisit(location.state);
+  const [selectedKey, setSelectedKey] = useState<string | undefined>(() => requestedVisit ? RETURNING_TO_VISIT : undefined);
+  const [finishedChartVisitKey, setFinishedChartVisitKey] = useState<string>();
+  const [dayRequested, setDayRequested] = useState(false);
+  const viewingFinishedChartVisit = finishedChartVisitKey !== undefined
+    && selectedKey === finishedChartVisitKey && openEncounter?.item.key === finishedChartVisitKey
+    && openEncounter.encounter.status === 'finished';
+  const deferDay = Boolean(requestedVisit) || (!dayRequested
+    && (selectedKey === RETURNING_TO_VISIT || (tier !== 'support' && viewingFinishedChartVisit)));
+  const { queue, patientReadQueue, loading, error, errorIsRetryable, refresh, noteLocalEncounter } =
+    useClinicianDay(tier === 'support' ? 'practice' : 'own', !deferDay);
+  const { defer: deferTodayReads } = useTodayQueueStartup();
+  useReleaseTodayReadsAfterPaint(Boolean(currentUser?.fhir?.id) && (deferDay
+    ? Boolean(openEncounter && selectedKey === openEncounter.item.key)
+    : !loading));
   // + Spencer's 2026-08-15 ruling - every task the patient still owes, and how many
   // of them were due by THIS visit. It is what makes a row actionable without opening it: the
   // practitioner learns before the patient arrives that things are outstanding, and at check-in the desk
@@ -181,23 +206,22 @@ const ClinicianOverviewPage: React.FC = () => {
   // mounts a queue a new provider-tree dependency ( R5's coupling defect, one screen over - and
   // the first version of this hit exactly that, breaking a test that mounts the queue bare).
   const taskTallySubjects = useMemo(
-    () => queue.map((item) => ({ key: item.key, patientId: item.patientId, appointment: item.appointment })),
-    [queue],
+    () => patientReadQueue.map((item) => ({ key: item.key, patientId: item.patientId, appointment: item.appointment })),
+    [patientReadQueue],
   );
-  const taskCountByRowKey = usePatientTaskTallies(taskTallySubjects);
   // - the queue row printed `actor.display` ALONE, so a correctly-formed appointment carrying
   // none read "Unknown patient" beside a detail pane that named them, on screen together.
   // ONE resolution for the whole queue, fed every appointment it holds: the hook dedups by id, so a
   // patient on two rows costs one read.
-  const { locationsList } = useFhirLocations();
-  const virtualLocationId = onlyVirtual(locationsList)[0]?.id;
+  const virtualLocationId = onlyVirtual(rooming.locationsList ?? [])[0]?.id;
   const queuePatientNames = useAppointmentPatientNames(
     useMemo(
-      () => queue
+      () => (deferDay ? [] : patientReadQueue)
         .map((item) => item.appointment)
         .filter((appointment): appointment is NonNullable<typeof appointment> => Boolean(appointment)),
-      [queue],
+      [deferDay, patientReadQueue],
     ),
+    fetchQueuePatient,
   );
   // sub-task 1: both of these now live ABOVE the router (App.tsx), so the note draft and the
   // active encounter survive navigating away from /overview. This page consumes them; it no longer owns them.
@@ -209,6 +233,7 @@ const ClinicianOverviewPage: React.FC = () => {
   // on every poll of a landing screen. Saying what the caller is lets the hook answer the honest
   // empty list, which is a different fact from a failed read.
   const owedWork = useOwedWork(Boolean(selectedPractitionerRole));
+  const { count: unreadMessageCount, partial: unreadMessagesPartial } = owedWork.unreadMessages;
   // - which owed row has BORROWED the patient panel. Not a route: the queue keeps
   // its selection the whole time, so closing (or clicking any patient) returns exactly where you were.
   const [owedPanel, setOwedPanel] = useState<OwedWorkRow['id'] | undefined>();
@@ -218,10 +243,7 @@ const ClinicianOverviewPage: React.FC = () => {
     () => owedWork.drafts.map((draft) => draft.patientId),
     [owedWork.drafts],
   );
-  const owedPatientNames = usePatientNamesByIds(owedDraftPatientIds);
-  const {
-    active: openEncounter, setActive, clearActive,
-  } = useActiveEncounterContext();
+  const owedPatientNames = usePatientNamesByIds(owedDraftPatientIds, fetchQueuePatient);
   const practiceId = (wpOrganization?.current as Organization | null | undefined)?.id;
   const visitOpenings = useSaveScope(`${practiceId ?? ''}|${selectedPractitionerRole?.id ?? ''}|${openEncounter?.encounter.id ?? ''}`);
 
@@ -235,7 +257,7 @@ const ClinicianOverviewPage: React.FC = () => {
  * one patient, the oldest since August 2, under a board reading "IN PROGRESS 0". The read is its own,
  * deliberately - it is not urgent, and a slow or refused answer must never hold up the day.
  */
-  const openVisits = useOpenVisits(now);
+  const openVisits = useOpenVisits(now, undefined, fetchQueuePatient, !deferDay);
 
   // stagnant-draft nagger is mounted further down, once `openDraftEncounter` exists - it is on
   // the clinician's HOME rather than inside the encounter workspace on purpose: the drafts that most need
@@ -243,7 +265,6 @@ const ClinicianOverviewPage: React.FC = () => {
   // looking at the encounter would never fire for them.
 
 
-  const [selectedKey, setSelectedKey] = useState<string | undefined>(() => readOpenVisit(location.state) ? RETURNING_TO_VISIT : undefined);
   const [patient, setPatient] = useState<Patient | undefined>();
   const [failedPatientId, setFailedPatientId] = useState<string>();
   const [patientReadAttempt, setPatientReadAttempt] = useState(0);
@@ -291,8 +312,8 @@ const ClinicianOverviewPage: React.FC = () => {
   useEffect(() => setFinishedQueueExpanded(false), [selectedKey]);
   const finishedSelected = queue.find((q) => q.key === selectedKey)?.status === 'finished';
   const finishedRail = finishedSelected && !openEncounter && !finishedQueueExpanded;
-  const countCards = dayAsCards && !finishedRail;
-  const queueRailed = !countCards && (narrowContainer || (Boolean(openEncounter) && queueCollapsed) || finishedRail);
+  const countCards = dayAsCards && !finishedRail && !deferDay;
+  const queueRailed = !countCards && (deferDay || narrowContainer || (Boolean(openEncounter) && queueCollapsed) || finishedRail);
 
   /**
  * At portrait width the queue opens OVER the panel rather than beside it - there is no beside.
@@ -301,6 +322,9 @@ const ClinicianOverviewPage: React.FC = () => {
  * would leave the queue permanently expanded into a column that cannot hold it.
  */
   const [dayOverlayOpen, setDayOverlayOpen] = useState(false);
+  const queueShowsTaskTallies = !deferTodayReads && !deferDay && selectedKey !== RETURNING_TO_VISIT
+    && (!queueRailed || dayOverlayOpen);
+  const taskCountByRowKey = usePatientTaskTallies(taskTallySubjects, fetchQueuePatient, queueShowsTaskTallies);
   // A width change must not strand the overlay open on a desktop, where the queue is a column again.
   useEffect(() => { if (!narrowContainer) setDayOverlayOpen(false); }, [narrowContainer]);
   // Show the workspace while the SELECTED queue item is the active encounter. Not `openEncounter` alone:
@@ -353,7 +377,7 @@ const ClinicianOverviewPage: React.FC = () => {
     if (!patientIdInView) { setPatient(undefined); return; }
     if (patient?.id === patientIdInView) return; // already the right one - e.g. the draft opener fetched it
     setFailedPatientId(undefined);
-    void fetchPatient(patientIdInView).then(
+    void fetchQueuePatient(patientIdInView).then(
       (p) => {
         if (token !== patientToken.current) return;
         if (p?.id === patientIdInView) setPatient(p);
@@ -362,7 +386,7 @@ const ClinicianOverviewPage: React.FC = () => {
       () => { if (token === patientToken.current) setFailedPatientId(patientIdInView); },
     );
     return () => { patientToken.current += 1; };
-  }, [patientIdInView, patient?.id, fetchPatient, patientReadAttempt]);
+  }, [patientIdInView, patient?.id, fetchQueuePatient, patientReadAttempt]);
 
   // The patient read last is kept until the next one settles, so for that while it is the previous row's. A panel is
   // handed only the patient its selected row names: never A's chart, age or vitals capture under B's heading.
@@ -404,7 +428,7 @@ const ClinicianOverviewPage: React.FC = () => {
   // Takes the two fields it actually reads rather than a whole ScribeDraftSummary: the unfinished-note
   // reminder needs this same door and has no scribe draft to hand it. Widening the parameter is honest -
   // nothing in here ever looked at anything else.
-  const openDraftEncounter = useCallback(async (draft: { encounterId: string; patientId: string }) => {
+  const openDraftEncounter = useCallback(async (draft: { encounterId: string; patientId: string }, fromRecord = false) => {
     // A slower return must not reopen a visit after a newer choice or after leaving this overview.
     visitOpenings.renew();
     const opening = visitOpenings.start();
@@ -415,6 +439,7 @@ const ClinicianOverviewPage: React.FC = () => {
       if (queued?.encounter) {
         if (queued.patientId !== draft.patientId || queued.encounter.subject?.reference !== `Patient/${draft.patientId}`) throw new Error('Visit patient mismatch');
         opening.admit();
+        setFinishedChartVisitKey(fromRecord && queued.encounter.status === 'finished' ? queued.key : undefined);
         handleEnter(queued.encounter, queued);
         return;
       }
@@ -428,8 +453,10 @@ const ClinicianOverviewPage: React.FC = () => {
       // OPEN encounter's patient as it resolves" effect do its job - `handleEnter` reads a stale closure
       // and will null it out first, which that effect then corrects on the next render.
       setPatient(record);
+      const key = `scribe-draft-${draft.encounterId}`;
+      setFinishedChartVisitKey(fromRecord && encounter.status === 'finished' ? key : undefined);
       handleEnter(encounter, {
-        key: `scribe-draft-${draft.encounterId}`,
+        key,
         patientId: draft.patientId,
         patientName: record ? formatFhirHumanName(record.name) : undefined,
         encounter,
@@ -438,6 +465,7 @@ const ClinicianOverviewPage: React.FC = () => {
       });
     } catch (err) {
       if (isSaveRetired(err) || !opening.belongs()) return;
+      setSelectedKey((key) => key === RETURNING_TO_VISIT ? undefined : key);
       // Never fail silently here. A dead click is the exact defect this card exists to remove, and a
       // deleted or unreachable encounter must not look identical to a button that was never wired.
       console.error('Failed to open the encounter for a waiting draft', err);
@@ -454,8 +482,9 @@ const ClinicianOverviewPage: React.FC = () => {
   useEffect(() => {
     const asked = readOpenVisit(location.state);
     if (!asked) return;
+    setDayRequested(false);
     setSelectedKey(RETURNING_TO_VISIT);
-    void openDraftEncounter(asked);
+    void openDraftEncounter(asked, true);
     navigate(location.pathname, { replace: true, state: null });
   }, [location.state, location.pathname, openDraftEncounter, navigate]);
 
@@ -570,6 +599,14 @@ const ClinicianOverviewPage: React.FC = () => {
           </small>
         </div>
 
+        <div role="status">
+          {unreadMessageCount > 0 && (
+            <Link to="/dashboard/staff-messages" className="mb-4 inline-block text-sm font-medium text-primary underline underline-offset-2">
+              {unreadMessagesPartial ? 'At least ' : ''}{unreadMessageCount} unread {unreadMessageCount === 1 ? 'message' : 'messages'}
+            </Link>
+          )}
+        </div>
+
         {rooming.failed && (
           <div className="ak-notice ak-notice--error mb-4 flex items-center justify-between gap-3" role="alert">
             <span>We couldn't load your practice's room settings.</span>
@@ -612,7 +649,7 @@ const ClinicianOverviewPage: React.FC = () => {
                 below already does — during a visit this whole column is a 64px rail.
                 ⛔ And it is NOT passed the tier: a nurse practitioner in "Rooming patients" must not have
                 their own unfinished note hidden by a view setting. */}
-            {!openEncounter && !finishedRail && (
+            {!openEncounter && !finishedRail && !deferDay && (
               <WaitingOnYouCard
                 work={owedWork.work}
                 openRowId={owedPanel}
@@ -648,6 +685,7 @@ const ClinicianOverviewPage: React.FC = () => {
  the patient was chosen to see. */
                   onSelect={selectPatient}
                   collapsed={queueRailed && !dayOverlayOpen}
+                  countsAvailable={!deferDay}
                   rooming={roomsInUse}
                   /* VIEW ONLY. Expanding the queue used to clear the open encounter - so a layout toggle
  silently doubled as "leave the visit", and (in a later attempt) as "park the visit",
@@ -655,7 +693,12 @@ const ClinicianOverviewPage: React.FC = () => {
  visit stays open and active, and the workspace stays mounted beside the queue.
  At portrait width there is no column to expand INTO, so it opens over the top
  instead - the design's DAY. */
-                  onExpand={() => (finishedRail && !narrowContainer ? setFinishedQueueExpanded(true) : narrowContainer ? setDayOverlayOpen(true) : setQueueCollapsed(false))}
+                  onExpand={() => {
+                    setDayRequested(true);
+                    if (finishedRail && !narrowContainer) setFinishedQueueExpanded(true);
+                    else if (narrowContainer) setDayOverlayOpen(true);
+                    else setQueueCollapsed(false);
+                  }}
                   onCollapse={
                     dayOverlayOpen ? () => setDayOverlayOpen(false)
                       : openEncounter && !queueCollapsed && !narrowContainer ? () => setQueueCollapsed(true)
@@ -669,7 +712,7 @@ const ClinicianOverviewPage: React.FC = () => {
             {/* OUTSIDE THE DAY, directly under its counts. A visit six weeks old is not part of "who is here
                 now", but it is the one thing on this screen nobody can otherwise act on. It draws nothing
                 at all when there is nothing open. */}
-            {!openEncounter && !finishedRail && tier !== 'support' && (
+            {!openEncounter && !finishedRail && !deferDay && tier !== 'support' && (
               <OpenVisitsPanel
                 visits={openVisits.visits}
                 failed={openVisits.failed}
@@ -735,6 +778,8 @@ const ClinicianOverviewPage: React.FC = () => {
                   onReopen={openActions.reopen}
                   busy={openActions.busy}
                 />
+              : selectedKey === RETURNING_TO_VISIT && deferDay
+                ? <p className="ak-status-line" role="status">Opening visit…</p>
               : selected
                 ? (tier === 'support'
                     ? <SupportFocusPanel key={selected.key} item={selected} patient={admittedPatient} onChanged={handleChanged} onEnter={handleEnter} rooming={roomsInUse} />

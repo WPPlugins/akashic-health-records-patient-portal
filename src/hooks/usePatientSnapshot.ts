@@ -316,6 +316,8 @@ export function usePatientSnapshot(
     known?: readonly Resource[],
     /** The original view the reads are carried in; a run restarts when its key changes. */
     view?: { read: () => ReadOptions | undefined; key: string | undefined },
+    /** Resource types needed by this view. Keep the array stable between renders. */
+    resourceTypes?: readonly string[],
 ): { results: SnapshotTypeResult[]; running: boolean } {
     // Read when a run starts. Callers move `asOfIso` whenever what they know changes, which starts one.
     const knownRef = useRef(known);
@@ -623,7 +625,7 @@ export function usePatientSnapshot(
 
         setRunning(true);
         setResults(
-            SNAPSHOT_TYPES.map((t) => ({
+            SNAPSHOT_TYPES.filter((type) => !resourceTypes || resourceTypes.includes(type.resourceType)).map((t) => ({
                 resourceType: t.resourceType,
                 label: t.label,
                 section: t.section,
@@ -659,7 +661,10 @@ export function usePatientSnapshot(
                 read: () => readRef.current?.(),
             });
 
-        Promise.allSettled(boundEntries.map(processType)).then(() => {
+        const requestedEntries = resourceTypes
+            ? boundEntries.filter(({ resourceType }) => resourceTypes.includes(resourceType))
+            : boundEntries;
+        Promise.allSettled(requestedEntries.map(processType)).then(() => {
             if (!isCurrent()) return;
             setRunning(false);
         });
@@ -673,7 +678,7 @@ export function usePatientSnapshot(
         // changes. `org?.id` covers org-dependent types (CareTeam/EpisodeOfCare/DocumentReference)
         // that would otherwise stay empty if org was null on the first run.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [patient?.id, asOfIso, org?.id, viewer, view?.key]);
+    }, [patient?.id, asOfIso, org?.id, viewer, view?.key, resourceTypes]);
 
     return { results, running };
 }

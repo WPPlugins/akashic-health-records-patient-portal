@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { IValueSet, useAuthServiceContext, useFhirServiceContext, useValueSetServiceContext } from '../../services';
 import { formatFhirHumanName } from '../../utils/fhirHumanName.tsx';
 import { getNestedError } from '../../utils/formUtils.ts';
+import { minimumSearchHint } from '../../utils/searchQuery';
 
 // The relative form's controls, built on the app's own ui primitives rather than WordPress-shaped adapters.
 
@@ -250,6 +251,8 @@ export const PeriodFields: React.FC<{ label: string; context: string; disabled?:
     </fieldset>
 );
 
+const MIN_CODE_SEARCH_LENGTH = 2;
+
 interface CodeSearchProps {
     label: string;
     context: string;
@@ -271,10 +274,11 @@ export const CodeSearch: React.FC<CodeSearchProps> = ({ label, context, valueSet
     const [failed, setFailed] = useState(false);
     const latest = useRef(0);
     const invalid = Boolean(getNestedError(errors, context));
+    const canSearch = term.trim().length >= MIN_CODE_SEARCH_LENGTH;
 
     const search = useMemo(() => debounce(async (text: string) => {
         const trimmed = text.trim();
-        if (trimmed.length < 2) {
+        if (trimmed.length < MIN_CODE_SEARCH_LENGTH) {
             setMatches([]);
             setLoading(false);
             return;
@@ -355,8 +359,15 @@ export const CodeSearch: React.FC<CodeSearchProps> = ({ label, context, valueSet
                                            aria-invalid={invalid || undefined}
                                            value={term}
                                            onChange={(event) => {
-                                               setTerm(event.target.value);
-                                               void search(event.target.value);
+                                               const next = event.target.value;
+                                               latest.current += 1;
+                                               search.cancel();
+                                               setTerm(next);
+                                               setMatches([]);
+                                               setFailed(false);
+                                               const ready = next.trim().length >= MIN_CODE_SEARCH_LENGTH;
+                                               setLoading(ready);
+                                               if (ready) void search(next);
                                            }}/>
                                 )}
                                 {matches.length > 0 && (
@@ -370,8 +381,11 @@ export const CodeSearch: React.FC<CodeSearchProps> = ({ label, context, valueSet
                                         ))}
                                     </ul>
                                 )}
+                                {!disabled && term && !canSearch && (
+                                    <p className="ahr-fmh-hint" role="status">{minimumSearchHint(MIN_CODE_SEARCH_LENGTH)}</p>
+                                )}
                                 {loading && <p className="ahr-fmh-hint" aria-live="polite">Searching…</p>}
-                                {!loading && term.trim().length >= 2 && matches.length === 0 && (
+                                {!loading && canSearch && matches.length === 0 && (
                                     <p className="ahr-fmh-hint" aria-live="polite">
                                         {failed
                                             ? 'Could not load this list. Contact support if this continues.'

@@ -20,7 +20,7 @@ export const BookVisitFromHome = () => {
             : loading ? <p role="status">Checking practices...</p> : error ? <>
             <p role="alert">We could not check which practices you can book with.</p>
             <button type="button" className="btn btn-blue" onClick={retry}>Try again</button>
-        </> : bookable.length === 0 ? <p>No practice is available to book with yet. <a href="#/dashboard/providers" className="underline">Open My practices</a> to check your connections.</p> :
+        </> : bookable.length === 0 ? <p>Find a practice in <a href="#/dashboard/providers" className="underline">My practices</a> before booking a visit.</p> :
             <div className="flex flex-wrap gap-2">{bookable.map(organization =>
                 <button key={organization.id} type="button" className="btn btn-blue" onClick={() => openBookAppointment({ organization })}>
                     Book with {organization.name?.trim() || 'this practice'}

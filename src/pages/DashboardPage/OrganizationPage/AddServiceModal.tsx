@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { minimumSearchHint } from '../../../utils/searchQuery';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { SelectControl } from "../../../components/ui/select-control";
 import { TextControl } from "../../../components/ui/text-control";
 import { FormTokenField } from "../../../components/ui/form-token-field";
@@ -31,6 +32,7 @@ import {
     SERVICE_PATIENT_SELF_BOOKABLE_EXTENSION_URL,
     getServiceSelfBookableDefault,
 } from '../../../config/serviceSelfBookable';
+import { resolveOrgAppointmentPolicy } from '../../../config/appointmentPolicy';
 import { getServicePriceCents, applyServicePrice } from '../../../config/servicePrice';
 import {
     getServiceFutureAppointmentLimit,
@@ -77,7 +79,8 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         healthcareServicesList,
         setHealthcareServicesList,
     } = useHealthcareServiceServiceContext();
-    const { wpOrganization } = useAuthServiceContext();
+    const { currentOrganization, wpOrganization } = useAuthServiceContext();
+    const practiceVideoEnabled = resolveOrgAppointmentPolicy(currentOrganization).telehealthEnabled;
     const { locationsList } = useFhirLocations();
 
     const isEdit = Boolean(service?.id);
@@ -153,35 +156,12 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
         selectedCategory, query, Boolean(selectedConcept),
     );
 
-    /*
-     * THE NAME IS SEEDED FROM THE CONCEPT, NOT OWNED BY IT, and the difference is the whole point of the
-     * field. Its own help text says "What your practice calls it - patients and staff see this label", so
-     * a practice offering a first consultation and a follow-up that share one SNOMED concept has to be
-     * able to tell them apart. Overwriting a name they already typed takes that away silently, and it is
-     * what happened: picking a type unconditionally assigned the concept's display, so a service saved as
-     * "Walk945 Index Check" came back as "Consultation", indistinguishable from an existing row on the
-     * list the booking funnel reads from.
-     *
-     * SO THE SEED ONLY APPLIES TO A NAME THE PRACTICE HAS NOT WRITTEN. An empty field takes the display -
-     * which is the convenience this was for - and so does one still holding the PREVIOUS concept's
-     * display, because that text was ours rather than theirs and leaving it stale would be worse. Anything
-     * else is theirs and is left alone.
-     */
-    const nameIsOursToReplace = useCallback(
-        () => name.trim() === '' || name === selectedConcept?.display,
-        [name, selectedConcept],
-    );
-
-    const resetTypeSelection = useCallback(() => {
-        // Clearing the type must not destroy a name the practice typed either - the usual reason to clear
-        // it is to look for a better-fitting concept for the service they have already named.
-        if (nameIsOursToReplace()) setName('');
+    const resetTypeSelection = () => {
         setSelectedConcept(undefined);
         setQuery('');
-    }, [nameIsOursToReplace]);
+    };
 
     const pickConcept = (concept: IValueSet) => {
-        if (nameIsOursToReplace()) setName(concept.display);
         setSelectedConcept(concept);
         setError((now) => (now === TYPE_REQUIRED ? undefined : now));
     };
@@ -337,12 +317,10 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                 pricedHealthcareService,
                 futureLimit,
             );
-            // Last again, and for the third time the same reason: it replaces only its own extension, so
-            // the duration, self-bookable, price and cap set above all survive.
-            const videoHealthcareService = applyServiceTelehealthEligible(
-                cappedHealthcareService,
-                telehealthEligible,
-            );
+            // A hidden video control keeps a saved service's eligibility. New services start with video off.
+            const videoHealthcareService = practiceVideoEnabled || !isEdit
+                ? applyServiceTelehealthEligible(cappedHealthcareService, practiceVideoEnabled && telehealthEligible)
+                : cappedHealthcareService;
             const categorisedService = applyServicePracticeCategory(videoHealthcareService, categoryCode || undefined);
 
             const saved = isEdit
@@ -466,7 +444,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                         label="Service type"
                         help={
                             selectedCategory
-                                ? 'Pick the closest standard kind of visit, such as "consultation" for an office visit. You name the service yourself next, and patients see your name.'
+                                ? 'For a routine office visit, search for Consultation. Then enter the name patients will see.'
                                 : 'Choose a category first.'
                         }
                         value={query}
@@ -476,8 +454,8 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                     {selectedCategory &&
                         query.trim().length > 0 &&
                         query.trim().length < MIN_SNOMED_SEARCH_CHARS && (
-                            <div className="mt-2 text-sm text-muted-foreground">
-                                Type at least {MIN_SNOMED_SEARCH_CHARS} characters to search.
+                            <div className="mt-2 text-sm text-muted-foreground" role="status">
+                                {minimumSearchHint(MIN_SNOMED_SEARCH_CHARS, 'letters')}
                             </div>
                         )}
                     {searching && (
@@ -510,6 +488,7 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
             <TextControl
                 id={nameInputId}
                 label="Name"
+                placeholder="e.g. Office visit"
                 help={duplicateNameWarning
                     ? <span role="status" className="text-destructive">{duplicateNameWarning}</span>
                     : "What your practice calls it — patients and staff see this label."}
@@ -586,32 +565,17 @@ const AddServiceModal = ({ onRequestClose, onSaved, service, onDeleted, initialC
                 nothing links to it. So the cap was a setting nobody could reach, and the wording below is
                 the other editor's word for word - one setting described two ways is how two screens come
                 to mean different things by the same field. */}
-            {/* THE THIRD TIER THE POLICY COPY ALREADY PROMISES, and it had no control anywhere.
-                The appointment policy tells the administrator that "each service and schedule still has
-                to allow video separately". The practice tier is a real box and the schedule tier is a
-                real block, and the service tier was an extension that four call sites read, one writer
-                could set only at the practitioner level, and no screen showed.
-
-                It was not merely unsettable. At the practice this was found on it was already SET, on
-                one service out of seven, and it is what decides whether a patient sees a location to
-                book at - so four services read as Active, self-bookable and correct on every field this
-                editor showed, and dead-ended the patient three steps later.
-
-                THE HELP SAYS WHAT IT DOES, not just what it is. "Off" here is not a quiet default: it
-                strips the virtual location from this service's options, which is correct behaviour and
-                is the reason a video-only schedule leaves such a service bookable nowhere. */}
-            <ToggleControl
-                label="Can be delivered by video"
-                help={
-                    'Whether this service can be done as a video visit at all. Off means the video '
-                    + 'location is removed from this service, so if a practitioner only offers it on a '
-                    + 'video schedule, nobody can book it. Leave it off for anything that has to happen '
-                    + 'in person. The practice and the schedule each have to allow video too.'
-                }
-                checked={telehealthEligible}
-                onChange={setTelehealthEligible}
-                disabled={saving}
-            />
+            {practiceVideoEnabled ? (
+                <ToggleControl
+                    label="Allow video bookings"
+                    help="Video bookings need this setting and video turned on for the practice and schedule."
+                    checked={telehealthEligible}
+                    onChange={setTelehealthEligible}
+                    disabled={saving}
+                />
+            ) : (
+                <p className="ak-field-help">Video visits are off for this practice.</p>
+            )}
             <Spacer margin={4} />
 
             <InputControl

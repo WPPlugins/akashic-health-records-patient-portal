@@ -5,7 +5,8 @@ import { Button } from '../../components/ui/button';
 import { useCredentialRecoveryService } from '../../services/CredentialRecoveryService.tsx';
 import { HttpError } from '../../services/HttpService.tsx';
 import { forgetUnlockToken, resolveUnlockToken } from '../../utils/credentialRecoveryLink';
-import { hasProofingReturnMarker } from '../../utils/proofingFlow';
+import { buildProofingReturnUrl, hasProofingReturnMarker } from '../../utils/proofingFlow';
+import { verifyIdentityInPlace } from '../../utils/verifyIdentityInPlace';
 import { withoutTransportWrapper } from '../../utils/fetchFailureMessage';
 
 // D4, Task 12 - THE ONLY DOOR BACK INTO A LOCKED ACCOUNT
@@ -74,7 +75,7 @@ type State =
     // locked, and it deliberately never will. Naming this state after the conclusion we cannot draw is
     // what produced the copy that drew it. Keep the name honest and the copy follows.
     | 'refused' // probed and refused - offer the identity check, without claiming to know why
-    | 'starting' // creating the Stripe session; the browser is about to leave
+    | 'starting' // opening or using the Stripe verification modal
     | 'verifying' // the sustained poll (contract #1)
     | 'unlocked' // terminal, success
     | 'stalled' // terminal, budget expired (contract #2)
@@ -210,8 +211,7 @@ export const CredentialUnlockPage = ({
     // The stalled screen's "Verify my identity" button cannot guard itself with
     // `disabled={state === 'starting'}` the way the refused screen's copy does: inside that branch
     // `state` is narrowed to 'stalled', so the check is always false. Nothing else stopped a second
-    // click landing before the browser leaves for Stripe, which would open two proofing sessions.
-    // Cleared on every failure path so a retry stays possible; on success the page navigates away.
+    // click landing before Stripe opens, which would start two proofing sessions.
     const proofingInFlightRef = useRef(false);
 
     const beginProofing = async () => {
@@ -221,12 +221,24 @@ export const CredentialUnlockPage = ({
         setProofingError('');
         setState('starting');
         try {
-            const { url } = await startProofSession(token);
-            // Matches ProofingService.startVerification - the browser leaves here and Stripe returns
-            // it to the SAME origin (the return_url is server-derived from this org's portal URL).
-            window.location.href = url;
+            const href = window.location.href;
+            const isCurrent = () => mountedRef.current && window.location.href === href;
+            const submitted = await verifyIdentityInPlace(() => startProofSession(token), isCurrent);
+            if (!isCurrent()) return;
+            if (!submitted) {
+                setProofingError('Your identity check did not finish. Try again.');
+                setState('refused');
+                return;
+            }
+            try {
+                const { origin, pathname, search, hash } = window.location;
+                const resumeUrl = buildProofingReturnUrl(origin, pathname + search, hash);
+                if (!hasProofingReturnMarker(href)) window.history.replaceState(window.history.state, '', resumeUrl);
+            } catch {
+                // The check can continue here even when history cannot be updated.
+            }
+            await runUnlockLoop(token);
         } catch (error: unknown) {
-            proofingInFlightRef.current = false;
             if (!mountedRef.current) return;
             if (error instanceof HttpError) {
                 // proof-session.ts's refusal names a real, actionable condition ("your account may
@@ -235,8 +247,10 @@ export const CredentialUnlockPage = ({
                 setState('refused');
                 return;
             }
-            // Never reached us - say so, and do not imply the link is spent.
-            setState('unreachable');
+            setProofingError('We could not open identity verification. Try again.');
+            setState('refused');
+        } finally {
+            proofingInFlightRef.current = false;
         }
     };
 

@@ -7,9 +7,11 @@ import { Card } from '../../../components/ui/card';
 import { usePatientSnapshot } from '../../../hooks/usePatientSnapshot';
 import { EncounterChartPanel } from './EncounterChartPanel';
 import { PrescriptionAllergySummary } from '../../../components/PrescriptionAllergy/PrescriptionAllergyPanel';
-import { deriveSinceLastVisit } from './sinceLastVisit';
+import { deriveSinceLastVisit, SINCE_LAST_VISIT_SNAPSHOT_TYPES } from './sinceLastVisit';
 import { SinceLastVisit } from './SinceLastVisitCard';
 import { EncounterDocumentation } from './EncounterDocumentation';
+import { useEncounterNotesContext } from './EncounterNotesContext';
+import { hasSavedVisitNote, useSavedVisitNote } from './useSavedVisitNote';
 import { ConditionModal } from '../../../modals/ConditionModal';
 import { LiveFinishConfirmDialog } from './LiveFinishConfirmDialog';
 import { EncounterVideoPane } from '../../../components/video/EncounterVideoPane';
@@ -19,7 +21,7 @@ import { HttpError } from '../../../services/HttpService';
 import { moveEncounter } from '../../../utils/encounterChange';
 import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
 import { encounterContext } from '../../../services/video/videoContract';
-import { registerEncounterFinisher } from '../../../components/video/encounterFinish';
+import { registerEncounterFinisher, SAVE_VISIT_NOTE_FIRST } from '../../../components/video/encounterFinish';
 import {
   admitFinish, finishBlockedMessage, isFinishRefusal, recordingTarget, unsettledRecording, useViewerEpoch,
   type FinishAdmission, type FinishRefusal,
@@ -155,13 +157,16 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, patientRead
   const scheduled = previsit ? booking : item.appointment;
   // Read the record again whenever the visit itself changes (finish, reopen, on-leave), or the snapshot
   // goes on showing the visit as it stood when the panel opened.
-  const asOf = useMemo(() => new Date().toISOString(), [item.patientId, item.status, item.encounter?.meta?.versionId]);
+  const [vitalsRevision, setVitalsRevision] = useState(0);
+  const asOf = useMemo(() => new Date().toISOString(), [item.patientId, item.status, item.encounter?.meta?.versionId, vitalsRevision]);
   // The visit as this page last wrote it, which the record's history can trail by a minute or more.
   const knownVisit = useMemo(() => (item.encounter ? [item.encounter] : undefined), [item.encounter]);
   // `running` WAS DROPPED HERE and the sibling `EncounterFocusPanel` takes it - so on the workspace
   // the card never showed "Checking what's changed..." at all and painted a settled answer for the whole
   // load. Two mounts of one card, one of them silently in the wrong state.
-  const { results, running } = usePatientSnapshot(patient, patient ? asOf : undefined, knownVisit);
+  const { results, running } = usePatientSnapshot(
+    patient, patient ? asOf : undefined, knownVisit, undefined, SINCE_LAST_VISIT_SNAPSHOT_TYPES,
+  );
   const since = useMemo(() => deriveSinceLastVisit(results), [results]);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
 
@@ -179,6 +184,8 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, patientRead
   // later then fails SAFE - it keeps the in-call affordances rather than silently hiding them.
   const callIsThisEncounter = call.phase !== 'idle'
     && call.context === encounterContext(encounter.id ?? '');
+  const notes = useEncounterNotesContext();
+  const hasSavedNote = useSavedVisitNote(notes, callIsThisEncounter ? item.patientId : undefined, encounter.id);
   const [finishing, setFinishing] = useState(false);
   const [finishRefused, setFinishRefused] = useState<string | null>(null);
   // Each press belongs to its opening: another visit, viewer or practice, or leaving, ends it, and its pending
@@ -203,6 +210,10 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, patientRead
   };
 
   const handleFinish = async (): Promise<FinishRefusal | undefined> => {
+    if (callIsThisEncounter && !hasSavedVisitNote(notes, item.patientId, encounter.id)) {
+      setFinishRefused(SAVE_VISIT_NOTE_FIRST);
+      return;
+    }
     setConfirmFinishKey(undefined);
     // Checked and held before anything ends: the call, the note and the visit stay as they are on a refusal.
     const opening = openingRef.current;
@@ -257,8 +268,11 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, patientRead
   // A waiting room has nothing to finish, so the call offers no End visit until the visit starts.
   useEffect(() => {
     if (!callIsThisEncounter || finished || stopped || previsit) return undefined;
-    return registerEncounterFinisher(encounterContext(encounter.id ?? ''), () => finishRef.current());
-  }, [callIsThisEncounter, finished, stopped, previsit, encounter.id]);
+    return registerEncounterFinisher(encounterContext(encounter.id ?? ''), {
+      finish: () => finishRef.current(),
+      hasSavedNote,
+    });
+  }, [callIsThisEncounter, finished, stopped, previsit, encounter.id, hasSavedNote]);
 
   // A visit opened from the record or the open-visits list arrives with no reason on its item; the Encounter has it.
   const reason = item.reason ?? encounter.reasonCode?.[0]?.text;
@@ -375,6 +389,7 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, patientRead
               patient={patient}
               encounter={encounter}
               onPopOut={() => setNotesLocation('floating')}
+              onVitalsSaved={() => setVitalsRevision(revision => revision + 1)}
             />
           )}
           {/* Tonal, not solid: E6 demotes everything that is not "Finish encounter". Same role, lower
@@ -457,6 +472,7 @@ export const EncounterWorkspace: React.FC<Props> = ({ item, patient, patientRead
         onOpenChange={(open) => { if (!open) setConfirmFinishKey(undefined); }}
         patientName={item.patientName || (patient?.id === item.patientId ? formatFhirHumanName(patient.name) : undefined) || encounter.subject?.display}
         liveCall={callIsThisEncounter}
+        hasSavedNote={hasSavedNote}
         finishing={finishing}
         onConfirm={() => { if (confirmFinishKey === finishKey) void handleFinish(); }}
       />

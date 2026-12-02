@@ -266,6 +266,7 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
   };
 
   // Fax, pager and the like have no history row of their own; they stay listed together.
+  const portalAccountStatus = currentPatient && patientPortalAccountStatus(currentPatient);
   const otherContacts = (currentPatient?.telecom ?? []).filter(
     (point) => point.system !== "phone" && point.system !== "email",
   );
@@ -348,8 +349,8 @@ export const FhirPatientDisplay: React.FC<FhirPatientDisplayProps> = ({
           />,
           PROFILE_HISTORY.email,
         )}
-        {showPortalAccountStatus && !isProxyView && currentPatient &&
-          renderField("Patient portal account", patientPortalAccountStatus(currentPatient))}
+        {showPortalAccountStatus && !isProxyView && portalAccountStatus &&
+          renderField("Patient portal account", portalAccountStatus)}
         {otherContacts.length > 0 &&
           renderField("Contact", <FHIRContactPointDisplay contact={otherContacts} />)}
         {renderField(

@@ -30,6 +30,11 @@ import React, { createContext, useContext } from "react";
 export const MY_PROFILE_PATH = "/dashboard/profile";
 export const PATIENT_PROFILE_GROUP_LABEL = "Profile & settings";
 
+// The clinical CareTeam under the record has its own id and is available to adolescents.
+const ADOLESCENT_18_PLUS_NAV_IDS = new Set(["messages", "collaboration-teams"]);
+export const patientNavAllowsAge = (id: string, hide18Plus: boolean): boolean =>
+  !hide18Plus || !ADOLESCENT_18_PLUS_NAV_IDS.has(id);
+
 export type SidebarMenuItem = {
   id: string;
   label: string;
@@ -42,6 +47,7 @@ export type SidebarMenuItem = {
   exceptPaths?: string[];
   unreadCount?: number;
   showUnread?: boolean;
+  countKind?: "awaiting-reply";
   /** Some reads behind the count failed or were refused: it is a floor, not an exact number. */
   unreadIncomplete?: boolean | 'refused';
   isLogout?: boolean;

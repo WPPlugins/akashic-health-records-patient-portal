@@ -59,7 +59,7 @@ export const upcomingAppointments = (appointments: Appointment[], now: Date, vis
 const byStart = (a: Appointment, b: Appointment) =>
   new Date(a.start ?? 0).getTime() - new Date(b.start ?? 0).getTime();
 
-export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] => {
+export const usePatientAccountSummary = (now: Date = new Date(), sharedVisitOf?: VisitOf): SummaryItem[] => {
   /*
    * `autoLoad: false` - the home's own Appointment cards load these; this reads their state.
    *
@@ -78,7 +78,8 @@ export const usePatientAccountSummary = (now: Date = new Date()): SummaryItem[] 
    * had one. Do not reach for the carry-the-written-record fix here.
    */
   const { appointmentsList, appointmentsBundle } = useFhirAppointments({ autoLoad: false });
-  const visitOf = useVisitLookup(appointmentsList ?? []);
+  const ownVisitOf = useVisitLookup(sharedVisitOf ? [] : appointmentsList ?? []);
+  const visitOf = sharedVisitOf ?? ownVisitOf;
   // TASKS LOADS ITSELF, AND IT HAS TO. This read `autoLoad: false` on the same reasoning as the line
   // above - "the home's own Tasks card loads these" - and that card is GONE: `HomePage.tsx` carries
   // `PatientTasks` commented out at both its import and its mount since the patient-portal rebuild.

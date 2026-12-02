@@ -1,4 +1,4 @@
-﻿import { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { SelectControl } from "../../../../components/ui/select-control";
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { InputControl } from '../../../../components/ui/input-control';
@@ -9,6 +9,7 @@ import { Spacer } from '../../../../components/ui/spacer';
 import { Check } from 'lucide-react';
 import type { Coverage } from 'fhir/r4';
 import './CoveragePage.css';
+import StediPayerSearch from './StediPayerSearch';
 import { AppHeader, AppSpinner } from '../../../../components';
 import { Card, CardContent, CardHeader } from '../../../../components/ui/card.tsx';
 import {
@@ -61,9 +62,13 @@ interface CoveragePageProps {
     editStediPayer?: boolean;
     editClaimMdPayer?: boolean;
     suggestTestPayer?: boolean;
+    payerSearchPractice?: string;
 }
 
-const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onSaved, editStediPayer = false, editClaimMdPayer = false, suggestTestPayer = false }: CoveragePageProps = {}) => {
+const CoveragePage = ({
+    coverageId: propCoverageId, onExit, overlay = false, onSaved, editStediPayer = false,
+    editClaimMdPayer = false, suggestTestPayer = false, payerSearchPractice,
+}: CoveragePageProps = {}) => {
     const { coverageId: routeCoverageId } = useParams<{ coverageId: string }>();
     const coverageId = propCoverageId ?? routeCoverageId;
     const navigate = useNavigate();
@@ -120,6 +125,7 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
     const [error, setError] = useState<string | undefined>();
     const [duplicateOrderWarning, setDuplicateOrderWarning] = useState(false);
     const [claimMdPayerEdit, setClaimMdPayerEdit] = useState<string>();
+    const [selectedPayer, setSelectedPayer] = useState<{ stediId: string; name: string }>();
 
     useEffect(() => {
         if (isNew || !coverageId || !patientState) return;
@@ -196,6 +202,10 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
             return;
         }
         const payerId = editStediPayer ? normalizeStediPayerId(formData.stediPayerId) : '';
+        if (!isNoPayer && selectedPayer && payerId === selectedPayer.stediId && formData.payorName.trim() !== selectedPayer.name) {
+            setError('Choose the insurer that matches this Stedi payer ID. Clear the ID first to choose a different insurer.');
+            return;
+        }
         if (editStediPayer && !isNoPayer && matchingPayers.length > 1) {
             setError('This payer ID belongs to more than one saved insurer. Clear the saved IDs and enter the verified pair.');
             return;
@@ -378,6 +388,13 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
                         ⭐ A plain field is what the paper form asks and what the card in their hand says. */}
                     {!isNoPayer && (
                         <>
+                            {editStediPayer && payerSearchPractice && (
+                                <StediPayerSearch organizationId={payerSearchPractice} onChoose={payer => {
+                                    setSelectedPayer(payer);
+                                    setError(undefined);
+                                    setFormData(previous => ({ ...previous, payorName: payer.name, stediPayerId: payer.stediId }));
+                                }} />
+                            )}
                             <InputControl
                                 label={<>Insurance Company <span className="required-asterisk">*</span></>}
                                 help="As it appears on the insurance card."
@@ -388,7 +405,7 @@ const CoveragePage = ({ coverageId: propCoverageId, onExit, overlay = false, onS
                             <Spacer margin={spacerMargin} />
                             <InputControl
                                 label="Stedi payer ID (optional)"
-                                help={<>Find the five-letter ID in the <a className="underline" href={STEDI_PAYER_NETWORK} target="_blank" rel="noopener noreferrer">Stedi Payer Network</a>.</>}
+                                help={<>Look up the insurer’s payer ID in the <a className="underline" href={STEDI_PAYER_NETWORK} target="_blank" rel="noopener noreferrer">Stedi Payer Network</a>.</>}
                                 value={formData.stediPayerId}
                                 onChange={value => setStediPayerId(value ?? '')}
                                 autoCapitalize="characters"

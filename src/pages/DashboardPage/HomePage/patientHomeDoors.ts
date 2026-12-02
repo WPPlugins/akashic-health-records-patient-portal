@@ -1,5 +1,5 @@
 import { PATIENT_PAGE_LABELS } from "../patientPageLabels";
-import { MY_PROFILE_PATH, patientHomeDestinations, type PatientDestination, type SidebarMenuItem } from "../patientNav.tsx";
+import { MY_PROFILE_PATH, PATIENT_PROFILE_GROUP_LABEL, patientHomeDestinations, type PatientDestination, type SidebarMenuItem } from "../patientNav.tsx";
 
 /**
  * The patient home's "Everything else" - nine doors in patient words, design spec §7.
@@ -104,7 +104,7 @@ export const PATIENT_HOME_DOORS: PatientHomeDoor[] = [
   // reasoning that gave it a menu item, applied to the other surface.
   {
     id: "details",
-    label: PATIENT_PAGE_LABELS.profile,
+    label: PATIENT_PROFILE_GROUP_LABEL,
     // Keep the record's profile URL associated with the same home destination.
     owns: [
       MY_PROFILE_PATH,
@@ -125,7 +125,7 @@ export const PATIENT_HOME_DOORS: PatientHomeDoor[] = [
   // help widget and followed here, and a reader with no way back to their report telephones the
   // practice, which cannot fix the software. DERIVED rather than stated here: the nav row is gated on
   // the roles the server's routes admit, and this door follows that gate instead of restating it.
-  { id: "support", label: "Help & support", owns: ["/dashboard/my-support"] },
+  { id: "support", label: PATIENT_PAGE_LABELS["my-support"], owns: ["/dashboard/my-support"] },
 ];
 
 /**

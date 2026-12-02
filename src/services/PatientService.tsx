@@ -23,11 +23,10 @@ import { useAuthServiceContext } from './AuthService.tsx';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { asRecordChanged, ifMatch } from '../utils/recordChanged';
 import { markSearchStarted, overlayHeldPage, startSearch, writtenSince } from '../utils/writeThroughHold';
-import { patientSearchFallbacks, patientSearchParams } from '../utils/patientSearchTerm';
+import { patientSearchFallbacks, patientSearchHandle, patientSearchParams } from '../utils/patientSearchTerm';
 import { enrolledOf, tribalAffiliationExtension } from '../utils/tribalAffiliation';
 
 const API_URL = environment.fhirIdentityApi;
-
 // - receptionist pre-create patient dedup. `fields` echoes the RECEPTIONIST's OWN
 // submitted values with a matched/differs verdict - confirm-don't-reveal, never the matched
 // patient's data. `candidateToken` is opaque: pass it through untouched, never parse/log/display it.
@@ -450,21 +449,28 @@ export const usePatientService = () => {
         return overlayHeldPage('Patient', markSearchStarted(searched, started)) as Bundle<Patient>;
     }, [get]);
 
-    // The patient list's search: the same name, phone or birth-date handle the desk's header search reads.
-    // ONE PAGE, with the server's next link kept: the Paginator pages by that link itself. Following every
-    // page here, 10 at a time, stopped at the 50-page backstop, so a practice past 500 patients could not
-    // reach the rest and the list had no next page to offer.
+    // One page at a time. Name matching and its continuation belong to the same server operation.
     const fetchPatientsMatching = useCallback(async (pageSize: number = 10, page?: string, searchTerm?: string): Promise<Bundle<Patient>> => {
-        const params = new URLSearchParams();
-        if (pageSize) params.append('_count', pageSize + '');
-        if (page) params.append('page', page);
-        if (searchTerm?.trim()) {
-            for (const [key, value] of patientSearchParams(searchTerm)) params.append(key, value);
-        }
         const started = startSearch();
-        // SEARCH-BOUNDED: one page by design. The Paginator follows this bundle's link[next] itself.
-        return overlayHeldPage('Patient', markSearchStarted(await get<Bundle<Patient>>(`${API_URL}/Patient?${params.toString()}`), started)) as Bundle<Patient>;
-    }, [get]);
+        const term = searchTerm?.trim();
+        const handle = term ? patientSearchHandle(term) : undefined;
+        let bundle: Bundle<Patient>;
+
+        if (handle?.kind === 'name') {
+            bundle = await post<Bundle<Patient>>(`${API_URL}/Patient/name-search`, {
+                name: handle.value, pageSize, ...(page ? { cursor: page } : {}),
+            });
+        } else {
+            const params = new URLSearchParams();
+            if (handle) params.set(handle.kind, handle.value);
+            if (pageSize) params.set('_count', String(pageSize));
+            // The link contains a URL-encoded cursor. Decode it before URLSearchParams encodes the request.
+            if (page) params.set('page', new URLSearchParams('page=' + page).get('page') ?? page);
+            bundle = await get<Bundle<Patient>>(`${API_URL}/Patient?${params.toString()}`);
+        }
+
+        return overlayHeldPage('Patient', markSearchStarted(bundle, started)) as Bundle<Patient>;
+    }, [get, post]);
 
     const searchPatients = useCallback(async (searchTerm: string): Promise<PatientSearchBundle> => {
         const ask = (pairs: [string, string][]): Promise<Bundle<Patient>> => {

@@ -52,7 +52,7 @@ interface NoticeProps {
   answering?: {
     token: string; calls: InvitationCalls; afterJoining: string;
     /** Once joined, with what the accept answered (the staff sign-in secret among it). */
-    onJoined?: (joined: Extract<AcceptOutcome, { kind: 'accepted' }>) => void;
+    onJoined?: (joined: Extract<AcceptOutcome, { kind: 'accepted' }>, confirmation: string) => void;
     /** Once the invitation has been read, whatever it said: the host may then show its own way out beside it. */
     onSettled?: () => void;
     /** Each stage the answer reaches once read; "closed" is Not now. `accepted` marks a link someone already used to join. */
@@ -147,14 +147,12 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
       }
       if (outcome.kind === "accepted") {
         answerInvitationToken(token);
-        setStage({
-          kind: "done",
-          message: preview.kind === "staff"
-            ? `You joined ${preview.organizationName}. ${answering?.afterJoining ?? "Sign out and back in to open it."}`
-            : `You joined ${preview.organizationName} as a clinician. ${answering?.afterJoining ?? "Sign out and back in to open it."} `
-              + "The practice assigns your clinician seat next.",
-        });
-        answering?.onJoined?.(outcome);
+        const confirmation = preview.kind === "staff"
+          ? `You joined ${preview.organizationName}. ${answering?.afterJoining ?? "Sign out and back in to open it."}`
+          : `You joined ${preview.organizationName} as a clinician. ${answering?.afterJoining ?? "Sign out and back in to open it."} `
+            + "The practice assigns your clinician seat next.";
+        setStage({ kind: "done", message: confirmation });
+        answering?.onJoined?.(outcome, confirmation);
       } else if (outcome.kind === "code-required") {
         setStage({ kind: "code", preview, invitedEmail: outcome.invitedEmail });
       } else if (outcome.kind === "pending") {
@@ -204,9 +202,14 @@ export const ClinicianInvitationNotice = ({ answering }: NoticeProps = {}) => {
         {stage.kind === "ask" && (
           <>
             <p>
-              <strong>{stage.preview.organizationName}</strong> invited you to join {stage.preview.kind === "staff" ? "their staff" : "as a clinician"}. The invitation
+              <strong>{stage.preview.organizationName}</strong> invited you to join {stage.preview.kind === "staff" ? "as a staff member" : "as a clinician"}. The invitation
               went to {stage.preview.invitedEmail}.
             </p>
+            {stage.preview.kind === "staff" && (
+              <p className="clinician-invitation-notice__muted">
+                Your practice decides what you can open and do.
+              </p>
+            )}
             {!stage.preview.signedInAsInvitedEmail && (
               <p className="clinician-invitation-notice__muted">
                 You are signed in under a different address, so we will email that inbox a code to confirm it is yours.

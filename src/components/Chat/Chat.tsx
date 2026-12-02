@@ -1728,7 +1728,7 @@ const Chat: React.FC<ChatProps> = ({
                   {/* It says WHERE the message lands, which is the one thing that separates this from
                       writing to a named receptionist: whoever is on the desk answers. The shared pill,
                       as the patient phone board draws it (#s-messages .pool). */}
-                  {isPoolThread && !isGroupThread && <span className="ak-pill">{poolPill}</span>}
+                  {isPoolThread && !isGroupThread && poolPill !== conversationTitle && <span className="ak-pill">{poolPill}</span>}
                 </div>
 
                 {/* Inline text rather than a wrapping flex row, so a separator stays on the line of the fact

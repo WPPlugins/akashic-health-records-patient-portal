@@ -31,6 +31,9 @@ import { ORG_AGREEMENT_ORDER, orgAgreementName } from '../OrgAgreements/orgAgree
 import { formatDateForDisplay } from '../../lib/utils';
 import { useAgreementAnswerNotice } from '../../hooks/useAgreementAnswerNotice';
 
+const AGREEMENT_ROW_CLASSES = 'flex min-h-12 flex-wrap items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-3 py-2';
+const CHECKING_LABEL_DELAY_MS = 300;
+
 interface RecordAuthorizationDialogProps {
     patientId: string;
     // Optional - used only for the dialog's copy ("Record authorization for {patientName}"). Falls
@@ -149,6 +152,18 @@ const RecordAuthorizationDialog = ({
     const [checking, setChecking] = useState(false);
     const [rereads, setRereads] = useState(0);
     const readFor = useRef('');
+
+    const reading = status === 'loading' || (checking && !dialogOpen);
+    const delayCheckingLabel = reading && whileReading === 'show' && presentation !== 'fallback';
+    const [checkingLabelVisible, setCheckingLabelVisible] = useState(false);
+    useEffect(() => {
+        if (!delayCheckingLabel) {
+            setCheckingLabelVisible(false);
+            return;
+        }
+        const timer = window.setTimeout(() => setCheckingLabelVisible(true), CHECKING_LABEL_DELAY_MS);
+        return () => window.clearTimeout(timer);
+    }, [delayCheckingLabel]);
 
     // Which read is newest, and how many answers were recorded here since: a read answers only if nothing newer has.
     const latestRead = useRef(0);
@@ -550,20 +565,25 @@ const RecordAuthorizationDialog = ({
     // An open capture outlives a row that is reading or could not read: the draft and the chosen file stay.
     const openCapture = dialogOpen ? captureDialog : null;
 
-    if (status === 'loading' || (checking && !dialogOpen)) {
+    if (reading) {
         // The desk lists the three agreements together, and a row still reading must not look like one that is not there.
         if (presentation !== 'fallback') {
             if (whileReading !== 'show' && status === 'loading') return openCapture;
             // The row frame the answered row uses, naming its document; no badge or act until its own answer is read.
             return (
                 <div
-                    className="flex items-center gap-2 rounded border border-border bg-muted px-3 py-2 text-sm"
+                    className={AGREEMENT_ROW_CLASSES}
                     role="status"
                     data-testid="org-authorization-status-loading"
                 >
                     {openCapture}
-                    <span className="truncate font-medium">{orgAgreementName(instrument)}</span>
-                    <span className="shrink-0 text-xs text-secondary">Checking…</span>
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                        <span className="size-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate font-medium">{orgAgreementName(instrument)}</span>
+                        {!delayCheckingLabel || checkingLabelVisible
+                            ? <span className="shrink-0 text-xs text-secondary">Checking…</span>
+                            : <span className="sr-only">Reading agreement status</span>}
+                    </div>
                 </div>
             );
         }
@@ -676,7 +696,7 @@ const RecordAuthorizationDialog = ({
 
     return (
         <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-3 py-2"
+            className={AGREEMENT_ROW_CLASSES}
             data-testid="org-authorization-status-row"
         >
             {/* THE ROW NAMES ITS INSTRUMENT, because three rows that do not are three identical rows.

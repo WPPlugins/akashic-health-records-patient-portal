@@ -410,7 +410,7 @@ const PracticeAccountPage = () => {
                 : activePanel === "autopay"
                   ? "What your contractor may charge for its services, and the card it uses."
                   : activePanel === "part2"
-                  ? "Whether this practice's programs are covered by 42 CFR Part 2."
+                  ? "Tell us which of your practice’s programs are covered by Part 2."
                   : "The one person nobody else can remove from this practice's account."}
             </SheetDescription>
           </SheetHeader>

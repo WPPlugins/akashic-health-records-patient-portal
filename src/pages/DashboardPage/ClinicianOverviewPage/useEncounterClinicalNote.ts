@@ -132,6 +132,8 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
 
   const flushDraft = useCallback(async () => {
     if (!patientId || !encounterId || finishReserved(noteTarget)) return;
+    const entry = notesRef.current.getEntry(encounterId);
+    if (entry && entry.draft === entry.committedSummary) return;
     const token = tokenRef.current;
     setDraftStatus('draft-saving');
     const outcome = await notesRef.current.persistDraft(patientId, encounterId);
@@ -141,6 +143,8 @@ export const useEncounterClinicalNote = (patient?: Patient, encounter?: Encounte
 
     if (outcome.status === 'saved') {
       setDraftStatus('draft-saved');
+    } else if (outcome.status === 'unchanged') {
+      setDraftStatus('idle');
     } else if (outcome.status === 'conflict') {
       /*
  AUTOSAVING STOPS HERE, and it does not resume. Retrying would race a colleague for one clinical

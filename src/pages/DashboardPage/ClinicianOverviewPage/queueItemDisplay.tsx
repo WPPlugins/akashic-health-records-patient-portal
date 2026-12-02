@@ -3,7 +3,7 @@ import type { Patient } from 'fhir/r4';
 import { Video } from 'lucide-react';
 import type { RowStatusTone } from '../../../components/ui/row-meta';
 import type { ActionDescriptor, QueueItem } from './encounterLifecycle';
-import { encounterHasRoom } from './encounterLifecycle';
+import { completedBeforeCare, encounterHasRoom } from './encounterLifecycle';
 import { appointmentIsVirtual, encounterIsVirtual } from '../../../utils/encounterClass';
 
 // Shared focus-panel display helpers - used by both EncounterFocusPanel (provider tier) and
@@ -77,6 +77,7 @@ const PILL_TONE: Record<RowStatusTone, string> = {
  * their coloured words (`RowStatus`); only the header changed.
  */
 export const VisitStatus: React.FC<{ item: QueueItem }> = ({ item }) => {
+  if (completedBeforeCare(item)) return <span className="ak-pill ak-pill--ok">Appointment completed</span>;
   const { label: stateLabel, tone } = QUEUE_STATUS[item.status] ?? QUEUE_STATUS.scheduled;
   // Marking a patient ready does not put them in a room; only a chosen room makes them roomed.
   const label = item.status === 'triaged' && encounterHasRoom(item.encounter) ? 'Roomed · ready' : stateLabel;

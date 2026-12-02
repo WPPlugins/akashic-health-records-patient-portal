@@ -57,9 +57,9 @@ export const foundingSentence = (state: FoundingState): string => FOUNDING_SENTE
 
 /** Where this practice's founding stands, without starting or resuming one. */
 export async function checkFounding(
-    post: <T>(url: string, data: unknown) => Promise<T>,
+    get: <T>(url: string) => Promise<T>,
 ): Promise<FoundingState | 'none'> {
-    const answer = await post<FoundingAnswer>(`${environment.apiUrl}/Stripe/checkout`, { action: 'check', embedded: true });
+    const answer = await get<FoundingAnswer>(`${environment.apiUrl}/Stripe/checkout`);
     if (answer.state === 'none' || isFoundingState(answer.state)) return answer.state;
     throw new Error('Billing did not say where this purchase stands.');
 }

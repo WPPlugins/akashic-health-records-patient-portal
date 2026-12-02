@@ -24,6 +24,8 @@ import {
     invitationOutcomeUnknown, releaseInvitationOperation, retainInvitationReceipt, requestDigest, TRACKING_REFUSED,
 } from '../../../../utils/staff/invitationOutcome';
 import { isSaveRetired, useSaveScope } from '../../../../utils/saveOperation';
+import { abandonThen, useLeaveGuard } from '../../../../hooks/useLeaveGuard';
+import DiscardChangesDialog from '../../../../components/DiscardChangesDialog/DiscardChangesDialog';
 import { useFhirPractitioners } from '../../../../hooks';
 import { getStaffCreationBlockers } from '../../../../utils/organizationSetup';
 import { useFhirLocations } from '../../../../hooks/useFhirLocations';
@@ -244,6 +246,12 @@ export const reconcileRolesAndWorkspaces = (
     };
 };
 
+const ADD_STAFF_SECTIONS = [
+    { id: 'staff-identity', label: 'Staff details and invitation' },
+    { id: 'staff-workspaces', label: 'Workspace access' },
+    { id: 'staff-roles', label: 'Role at this practice' },
+] as const;
+
 const NewUserPage = () => {
     const navigate = useNavigate();
     const { state } = useLocation() as {
@@ -252,7 +260,7 @@ const NewUserPage = () => {
     const presetWorkspaceFormKey = state?.presetWorkspaceFormKey;
     const presetPrimaryRoleCode = state?.presetPrimaryRoleCode;
     const presetRole = presetPrimaryRoleCode ? getOrgRoleByCode(presetPrimaryRoleCode) : undefined;
-    const { USER_ROLES, wpOrganization, setWpOrganization } = useAuthServiceContext();
+    const { USER_ROLES, wpOrganization, setWpOrganization, availableWorkspaces } = useAuthServiceContext();
     const [, showConfirmedPermissions] = useState(0);
     const recordsPermissionPending = useRef(false);
     const [recordsPermissionUnsettled, setRecordsPermissionUnsettled] = useState(false);
@@ -521,7 +529,9 @@ const NewUserPage = () => {
         }
     });
 
-    const { control, handleSubmit } = methods;
+    const { control, handleSubmit, formState: { isDirty } } = methods;
+    const [leaving, setLeaving] = useState<(() => void) | undefined>();
+    useLeaveGuard(isDirty, proceed => setLeaving(() => proceed));
 
     // The seat note applies only to someone given the Practitioner workspace. Watched rather than
     // read once, so unticking Practitioner removes it in the same breath.
@@ -754,10 +764,10 @@ const NewUserPage = () => {
         frozen.current = undefined;
         setUnresolved(undefined);
         const invitedName = outcome.invitation ? `${outcome.invitation.firstname} ${outcome.invitation.lastname}`.trim() : name;
-        navigate('..', {
+        abandonThen(() => navigate('..', {
             relative: 'path',
             state: { invitedName, alreadyInvited: outcome.existing, outcome: { receipt: outcome.receipt, existing: outcome.existing } },
-        });
+        }));
     };
 
     // Reads what the unresolved press did, through its own transport. It sends, saves and rotates nothing.
@@ -825,6 +835,16 @@ const NewUserPage = () => {
 
     return (
         <FormProvider {...methods}>
+            {leaving && (
+                <DiscardChangesDialog
+                    description="The staff details you entered will be lost if you leave this page."
+                    onKeepEditing={() => setLeaving(undefined)}
+                    onDiscard={() => {
+                        setLeaving(undefined);
+                        leaving();
+                    }}
+                />
+            )}
 
             {/* THE SECOND ARGUMENT TO handleSubmit IS THE POINT. Without it an invalid submit reports only
                 beside the offending field, which on this page is below the fold - so Save reads as inert. */}
@@ -843,6 +863,17 @@ const NewUserPage = () => {
 
                 <h1 className="ak-page-title">Add staff</h1>
                 <p className="ak-page-title__sub">Add the person once, then choose what they do here and which workspaces they can open.</p>
+                <nav aria-label="Add staff sections" className="flex flex-wrap gap-2 mt-3">
+                    {ADD_STAFF_SECTIONS.map(({ id, label }) => (
+                        <button key={id} type="button" className="btn btn-blue-ghost-sm" onClick={() => {
+                            const heading = document.getElementById(id);
+                            heading?.focus({ preventScroll: true });
+                            heading?.scrollIntoView({ block: 'start' });
+                        }}>
+                            {label}
+                        </button>
+                    ))}
+                </nav>
 
                 <div className="ak-page-body">
                 {success && (
@@ -912,7 +943,7 @@ const NewUserPage = () => {
                         <Card className="ak-card--flat">
                             <Elevation value={5}/>
                             <CardHeader>
-                                <h2 className="ak-section-title">Identity and invitation</h2>
+                                <h2 id="staff-identity" tabIndex={-1} className="ak-section-title">Staff details and invitation</h2>
                                 <p className="ak-card__description">Use the same email they use for Akashic elsewhere. We will invite them after this record is saved.</p>
                             </CardHeader>
                             <CardBody>
@@ -1143,8 +1174,8 @@ const NewUserPage = () => {
                         {/* Workspaces first: a workspace such as Receptionist assigns its own role, so the role list is often already done. */}
                         <Card className="ak-card--flat mt-3">
                             <CardHeader>
-                                <h2 className="ak-section-title">Workspace access</h2>
-                                <p className="ak-card__description">Choose the workspaces this person can open. Their organization roles determine what they can do.</p>
+                                <h2 id="staff-workspaces" tabIndex={-1} className="ak-section-title">Workspace access</h2>
+                                <p className="ak-card__description">Choose the workspaces this staff member can open.</p>
                             </CardHeader>
                             <CardBody>
                                 <StaffWorkspaceAssignment
@@ -1153,6 +1184,7 @@ const NewUserPage = () => {
                                     lockedWorkspaceKeys={isAdminActor
                                         ? []
                                         : [getWorkspaceFormValue(STAFF_WORKSPACES.ADMIN)]}
+                                    canSwitchToAdmin={availableWorkspaces?.includes(STAFF_WORKSPACES.ADMIN)}
                                     practitionerWorkspaceGranted={practitionerWorkspaceGranted}
                                     diagnosticsGranted={diagnosticsGranted}
                                 />
@@ -1185,8 +1217,7 @@ const NewUserPage = () => {
 
                         <Card className="ak-card--flat mt-3">
                             <CardHeader>
-                                <h2 className="ak-section-title">Role at this practice</h2>
-                                <p className="ak-card__description">Choose what this person does here. Their role and workspace access remain separate.</p>
+                                <h2 id="staff-roles" tabIndex={-1} className="ak-section-title">Role at this practice</h2>
                             </CardHeader>
                             <CardBody>
                                 <StaffRoleAssignmentFields disabled={submitting} workspacesIn="section" />

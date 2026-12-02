@@ -24,6 +24,7 @@ import {
   useFhirServiceContext,
   usePatientServiceContext,
 } from "../../../services";
+import { invalidatePaginatorContext } from "../../../services/PaginatorService.tsx";
 import {
   GENDER_OPTIONS,
   MARITAL_STATUS_OPTIONS,
@@ -670,6 +671,7 @@ export default function ReceptionistRegisterPatientDialog({
     const linked = await withDeadline(owned, (transport) => fetchPatient(patientId, false, undefined, true, transport));
     if (!current()) return false;
     if (!linked || linked.resourceType !== 'Patient' || linked.id !== patientId) throw new Error('The added patient record could not be confirmed.');
+    invalidatePaginatorContext('patients');
     toast.success('Added to their existing Akashic record. No new login was created.');
     setCandidates([]);
     setTruncated(false);
@@ -679,21 +681,35 @@ export default function ReceptionistRegisterPatientDialog({
 
   const handleLink = async (target: MatchCandidate) => {
     const basis = probeBasis.current;
-    if (recoveringRef.current) return;
+    const inThisPractice = target.inThisPractice === true;
+    if (creatingRef.current || recoveringRef.current) return;
     if (adoptionBusy.current || linkingToken || !basis || basis.revision !== revision.current
       || !candidates.some((candidate) => candidate.candidateToken === target.candidateToken)) return;
     if (performance.now() - basis.started >= 600_000) {
-      setError('These matches may be out of date. Press Retry matching, then add the patient.');
+      setError(inThisPractice ? 'These matches may be out of date. Press Retry matching, then open the record.'
+        : 'These matches may be out of date. Press Retry matching, then add the patient.');
       return;
     }
     const owned = own();
     const owner = ownerFor();
-    if (!owner) { setError('We could not confirm your sign-in at this practice. Sign in again, then add the patient.'); return; }
+    if (!owner) { setError(inThisPractice ? 'We could not confirm your sign-in at this practice. Sign in again to open the record.'
+      : 'We could not confirm your sign-in at this practice. Sign in again, then add the patient.'); return; }
     const payload = { ...basis.payload };
     adoptionBusy.current = true;
     setLinkingToken(target.candidateToken);
     setError(undefined);
     try {
+      if (inThisPractice) {
+        const patientId = target.patientId;
+        if (!patientId) throw new Error('The current patient could not be identified.');
+        const patient = await withDeadline(owned, (transport) => fetchPatient(patientId, false, undefined, true, transport));
+        if (!owned()) return;
+        if (patient?.resourceType !== 'Patient' || patient.id !== patientId || patient.active === false) {
+          throw new Error('The current patient could not be confirmed.');
+        }
+        registeredCallback.current(patient);
+        return;
+      }
       requireNoHeldAdoption();
       const intentId = crypto.randomUUID();
       const salt = crypto.randomUUID();
@@ -736,6 +752,10 @@ export default function ReceptionistRegisterPatientDialog({
       });
     } catch (linkError) {
       if (!owned()) return;
+      if (inThisPractice) {
+        setError('We could not open their record. Try again or use Retry matching.');
+        return;
+      }
       let held: CandidateAdoptionHold | undefined;
       try { held = readAdoptionHold(); } catch { /* Keep the unreadable-state refusal. */ }
       setError(held?.state === 'linked'
@@ -1449,7 +1469,7 @@ export default function ReceptionistRegisterPatientDialog({
             )}
 
             <div className="ahr-reg__pair">
-              <Field label="Phone" required htmlFor={`${fieldId}-phone`}>
+              <Field label="Phone" required={form.portalUse === "email"} htmlFor={`${fieldId}-phone`}>
                 <Input
                   id={`${fieldId}-phone`}
                   type="tel"

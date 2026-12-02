@@ -14,6 +14,7 @@ import { deriveOwedWork, isDraftOwed, type OwedWork } from './owedWork';
 export interface OwedWorkState {
     /** The card's rows, and whether an all-clear may be stated. */
     work: OwedWork;
+    unreadMessages: { count: number; partial: boolean };
     /**
  * The items behind the counts, for the panel a row opens.
  *
@@ -68,7 +69,11 @@ export const useOwedWork = (isPractitioner: boolean): OwedWorkState => {
     const resultsUnreadable = resultsAwaitingReview === RESULTS_UNREADABLE;
     const resultsRefused = resultsAwaitingReview === RESULTS_REFUSED;
     const resultRows = Array.isArray(resultsAwaitingReview) ? resultsAwaitingReview : undefined;
-    const { awaitingReplyRows, awaitingReplyCount, loading: messagesLoading, sendReply, dismissThread, inboxRead, teamReadsIncomplete } = useOverviewMessageFeed();
+    const {
+        awaitingReplyRows, awaitingReplyCount, totalUnread, loading: messagesLoading,
+        sendReply, dismissThread, inboxRead, teamReadsIncomplete,
+    } = useOverviewMessageFeed({ refreshOnEntry: true });
+    const unreadMessagesPartial = messagesLoading || inboxRead !== 'complete' || Boolean(teamReadsIncomplete);
     const [drafts, setDrafts] = useState<ScribeDraftSummary[] | undefined>(undefined);
     const [clock, setClock] = useState(() => Date.now());
 
@@ -168,10 +173,11 @@ export const useOwedWork = (isPractitioner: boolean): OwedWorkState => {
             work,
             drafts: owedDrafts,
             messages: awaitingReplyRows,
+            unreadMessages: { count: totalUnread, partial: unreadMessagesPartial },
             results: resultRows ?? [],
             sendReply,
             dismissThread,
         }),
-        [work, owedDrafts, awaitingReplyRows, resultRows, sendReply, dismissThread],
+        [work, owedDrafts, awaitingReplyRows, totalUnread, unreadMessagesPartial, resultRows, sendReply, dismissThread],
     );
 };

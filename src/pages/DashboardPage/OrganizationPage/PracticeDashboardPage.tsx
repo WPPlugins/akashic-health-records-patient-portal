@@ -66,7 +66,7 @@ import DiscardChangesDialog from "../../../components/DiscardChangesDialog/Disca
 import { useSheetBackGuard } from "../../../hooks/useSheetBackGuard";
 import BookingAndRemindersPage from "./BookingAndRemindersPage";
 import AgreementsPage from "./AgreementsPage";
-import ClinicianReadinessPage, { useClinicianReadiness } from "./ClinicianReadinessPage";
+import { ClinicianReadinessContent, useClinicianReadiness, type ClinicianReadinessReads } from "./ClinicianReadinessPage";
 import { videoVisitsCard } from "./videoVisitsCard";
 import FirstClinicianPanel from "./FirstClinicianPanel";
 import IdentityPanel from "./IdentityPanel";
@@ -85,16 +85,17 @@ import { useAuthServiceContext } from "../../../services/AuthService";
 import { useCapabilityServiceContext } from "../../../services/CapabilityService";
 import { frontDeskActionGrants } from "../../../components/PortalFrameHeader/frontDeskHeaderAction";
 import { formatFhirHumanName } from "../../../utils/fhirHumanName";
-import { useFhirPractitioners } from "../../../hooks";
 import { getOrganizationRoleCodes, STAFF_WORKSPACES } from "../../../utils/staffRoleCatalog";
 import PracticeCategoriesStep from "./PracticeCategoriesStep";
 import PracticeDoor from "./PracticeDoor";
+import { readPart2OnFile } from "../../../utils/part2Declaration";
+import Part2DeclarationSection from "./Part2DeclarationSection";
 import PracticeSetupGuide, { setupStepCopy } from "./PracticeSetupGuide";
 import PatientPagesDoor from "./PatientPagesDoor";
 import PortalPagesPending from "./PortalPagesPending";
 import { isHostedMount } from "../../../utils/hostedMount";
 import PatientPortalPageSettings from "../PatientPortalPage/PatientPortalPageSettings";
-import { getPatientPortalUrl } from "../../../utils/patientPortalUrl";
+import { getHostedPatientPortalUrl, getPatientPortalUrl } from "../../../utils/patientPortalUrl";
 import { getStaffPortalUrl } from "../../../utils/staffPortalUrl";
 import { getPortalPages, type PortalPageState, type PortalPageType } from "../../../utils/wpAdminApi";
 import { portalPagesReadable } from "../../../utils/portalPagesReadable";
@@ -130,6 +131,7 @@ type ManageCard = {
 
 type PracticeDashboardPageProps = {
   organization?: Organization | null;
+  readinessReads?: ClinicianReadinessReads;
   locationsCount: ListCount;
   servicesCount: ListCount;
   peopleCount: ListCount;
@@ -158,12 +160,14 @@ type PracticeDashboardPageProps = {
   /** Set when the owner gate refuses this practice; its message says why and what to do. */
   shut?: PracticeOperability & { message: string };
   addressClaimed: boolean | "checking" | undefined;
-  onAddressClaimed: () => void;
+  claimedHostname?: string;
+  onAddressClaimed: (hostname: string) => void;
   onRetryAddress: () => void;
   statusRead: PracticeStatusRead;
   onRetryStatus: () => void;
   primaryLocation?: Location;
   canManageOrganization: boolean;
+  canDeclarePart2?: boolean;
   canOpenPaymentsSetup: boolean;
   /** staff: view; a door to the staff directory is offered only to someone who may read it. */
   canViewStaff?: boolean;
@@ -181,6 +185,7 @@ type Overlay =
   | "address"
   | "identity"
   | "booking-reminders"
+  | "video-booking"
   | "agreements"
   | "clinician-readiness"
   | "setup-owner"
@@ -188,6 +193,7 @@ type Overlay =
   | "setup-baa"
   | "setup-location"
   | "setup-contact"
+  | "setup-part2"
   | "setup-services"
   | "setup-clinician"
   | "portal-pages";
@@ -243,8 +249,9 @@ const OVERLAY_COPY: Record<Overlay, OverlayCopy> = {
   },
   identity: { title: "Identity", unsaved: "Your changes to Identity have not been saved." },
   "booking-reminders": { title: "Booking rules", subtitle: "How this practice takes appointments", unsaved: "Your booking rule changes have not been saved." },
+  "video-booking": { title: "Video visit settings", unsaved: "Your booking rule changes have not been saved." },
   agreements: { title: "Agreements" },
-  "clinician-readiness": { title: "Clinician appointment readiness status", subtitle: "Active clinician seats · setup needed first" },
+  "clinician-readiness": { title: "Clinician appointment readiness status" },
   "setup-owner": {
     title: "Nominate your practice owner",
     step: "owner",
@@ -274,8 +281,13 @@ const OVERLAY_COPY: Record<Overlay, OverlayCopy> = {
     subtitle: "general phone and email",
     unsaved: "Your phone and email changes haven't been saved. Discarding them leaves this step unfinished. Your other saved setup stays unchanged.",
   },
+  "setup-part2": {
+    title: "Part 2 program status",
+    step: "part2",
+    unsaved: "Your Part 2 declaration has not been saved.",
+  },
   "setup-services": {
-    title: "Add your services",
+    title: "Add service categories",
     step: "services",
     subtitle: "practice service categories",
     unsaved: "The category you chose hasn't been added. Discarding it leaves this step unfinished. Your other saved setup stays unchanged.",
@@ -312,6 +324,7 @@ const initialsOf = (name: string | undefined): string => {
 // of guessing.
 const PracticeDashboardPage = ({
   organization,
+  readinessReads,
   locationsCount,
   servicesCount,
   peopleCount,
@@ -330,12 +343,14 @@ const PracticeDashboardPage = ({
   viewerIsOwner,
   shut,
   addressClaimed,
+  claimedHostname,
   onAddressClaimed,
   onRetryAddress,
   statusRead,
   onRetryStatus,
   primaryLocation,
   canManageOrganization,
+  canDeclarePart2 = false,
   canOpenPaymentsSetup,
   canViewStaff = true,
   canManageStaff = false,
@@ -446,11 +461,12 @@ const PracticeDashboardPage = ({
     sheetGuard.leaveTo(to);
   };
 
-  const clinicians = useClinicianReadiness();
+  const clinicians = useClinicianReadiness(readinessReads);
+  const hasActiveClinicianSeat = clinicians.loading || clinicians.error ? undefined : clinicians.readiness.length > 0;
   // Seating the clinician and giving them services or hours happen inside the setup sheet; read readiness again when
   // it closes, so the step does not stay "to do" until a reload.
   useRunWhenLeaving(activeOverlay, "setup-clinician", clinicians.retry);
-  const { practitionersList } = useFhirPractitioners();
+  const { practitionersList } = clinicians;
   const operatingScope = readOperatingScope(organization);
   const coordinatorAssigned = practitionersList.some(({ roles }) =>
     roles.some((role) => getOrganizationRoleCodes(role).includes("referral-coordinator")));
@@ -477,18 +493,21 @@ const PracticeDashboardPage = ({
   const hasMsa = "msaAccepted" in setupFacts;
   const baaUnconfirmed = baaRecord?.currentUnconfirmed;
   const routingChosen = acceptsInSystemReferrals(organization);
+  const part2Required = canDeclarePart2 && Boolean(organization?.id);
+  const part2Recorded = part2Required && readPart2OnFile(organization ?? undefined).kind === "declared";
   const clinicianReady = clinicians.error ? undefined : clinicians.loading ? "checking" : Boolean(readyClinician);
   // Unrelated renders must not refresh hints invalidated by a source write.
   const setupSteps = useMemo(() => buildSetupSteps({
     agencyEnrolled, ownerAssigned, primaryLocationReady, contactReady, servicesReviewed,
     ...(hasMsa ? { msaAccepted } : {}),
+    ...(part2Required ? { part2Recorded } : {}),
     baaActive: baaUnconfirmed ? undefined : checklistBaaActive,
     clinicianReady,
     operatingScope,
     coordinatorAssigned,
     routingChosen,
   }, !environment.inSandboxMode), [agencyEnrolled, ownerAssigned, checklistBaaActive, msaAccepted, hasMsa, primaryLocationReady, contactReady,
-    servicesReviewed, baaUnconfirmed, clinicianReady, operatingScope, coordinatorAssigned, routingChosen]);
+    servicesReviewed, baaUnconfirmed, clinicianReady, operatingScope, coordinatorAssigned, routingChosen, part2Required, part2Recorded]);
   const setupEvidence = useMemo<PracticeSetupEvidence>(() => ({
     Organization: setupSource.Organization,
     Location: setupSource.Location,
@@ -501,9 +520,11 @@ const PracticeDashboardPage = ({
   usePracticeSetupHints(organization?.id, setupSteps, canManageOrganization, setupEvidence);
   // A finished practice whose status could not be read shows that, not the setup guide again - but only when the
   // unknown steps are the ones those lists feed. An unread BAA or ownership still opens the guide.
-  const guideView = canManageOrganization ? setupView(setupSteps) : "complete";
+  // The declaration is required for setup, while the existing states still govern access to care tools.
+  const careSetupSteps = setupSteps.filter((step) => step.id !== "part2");
+  const guideView = canManageOrganization ? setupView(careSetupSteps) : "complete";
   const essentialsView =
-    guideView === "guide" && (statusRead === "failed" || statusRead === "denied") && setupSettledDespiteUnreadStatus(setupSteps, setupFacts.ownerAssigned)
+    guideView === "guide" && (statusRead === "failed" || statusRead === "denied") && setupSettledDespiteUnreadStatus(careSetupSteps, setupFacts.ownerAssigned)
       ? "complete"
       : guideView;
   // On the WordPress client the guide outlives the essentials until both portal pages exist (admin-v2 notes :47).
@@ -524,6 +545,8 @@ const PracticeDashboardPage = ({
   }, [readSitePages, organization?.id]);
   const portalPagesPending = pagesStage && !portalPagesReady(organization, sitePages);
   const setup = withPortalPages(essentialsView, portalPagesPending);
+  const part2Pending = part2Required && !part2Recorded;
+  const showSetupGuide = setup === "guide" || (setup !== "checking" && part2Pending);
   const selfCandidate = currentUser?.fhir?.resourceType === "Practitioner" && currentUser.fhir.id && currentUser.fhir.name?.[0]
     ? { id: currentUser.fhir.id, name: formatFhirHumanName(currentUser.fhir.name[0]) }
     : undefined;
@@ -602,20 +625,21 @@ const PracticeDashboardPage = ({
   const services = typeof servicesCount === "number" ? servicesCount : undefined;
   const offers = clinicians.serviceOffers;
   const onlineServices = offers?.online.size ?? 0;
-  const needsSchedule = offers?.withoutSchedule.size ?? 0;
-  const needsServiceSetup = offers && (needsSchedule > 0 || offers.staff.size === 0);
-  const staffOnly = onlineServices === 0 && Boolean(offers?.staff.size) && needsSchedule === 0;
+  const bookingMode = getOrganizationPolicyFlags(organization ?? undefined).bookingMode;
+  const unbookableServices = offers?.unbookable.size ?? 0;
+  const needsServiceSetup = offers && (unbookableServices > 0 || offers.staff.size === 0);
+  const staffOnly = onlineServices === 0 && Boolean(offers?.staff.size) && unbookableServices === 0;
   const onlineDetail = `${onlineServices} ${onlineServices === 1 ? "service" : "services"} available online.`;
-  const scheduleDetail = needsSchedule === 1
-    ? "1 active service needs a bookable schedule."
-    : `${needsSchedule} active services need a bookable schedule.`;
+  const unavailableDetail = unbookableServices === 1
+    ? "1 active service is unavailable for booking."
+    : `${unbookableServices} active services are unavailable for booking.`;
   let bookingDetail = blocked ? `${blocked}.` : clinicians.loading ? "Checking which services patients can book." : "Service availability could not be verified.";
   if (offers) {
-    if (needsSchedule) bookingDetail = `${onlineDetail} ${scheduleDetail}`;
-    else if (onlineServices) bookingDetail = `${onlineDetail} ${BOOKING_MODE_LABEL[getOrganizationPolicyFlags(organization ?? undefined).bookingMode]}.`;
+    if (unbookableServices) bookingDetail = `${onlineDetail} ${unavailableDetail}`;
+    else if (onlineServices) bookingDetail = `${onlineDetail} ${BOOKING_MODE_LABEL[bookingMode]}.`;
     else if (staffOnly) bookingDetail = "Staff can book these services for patients.";
     else if (services === 0) bookingDetail = "Add a service and include it on a clinician’s schedule.";
-    else bookingDetail = "Turn on a service and include it on a clinician’s schedule.";
+    else bookingDetail = "Turn on a service to offer appointments.";
   }
   const referralsReady = Boolean(npi) && referralPolicy.destination !== undefined;
   const messagingReady = counts ? counts.people > 0 : undefined;
@@ -631,7 +655,7 @@ const PracticeDashboardPage = ({
       detail: telehealthEnabled ? videoCard.detail : `Optional. ${videoCard.detail}`,
       status: telehealthEnabled ? videoCard.status : "optional",
       statusLabel: telehealthEnabled ? videoCard.statusLabel : "Off",
-      onOpen: canManageOrganization ? () => openOverlay("booking-reminders") : undefined,
+      onOpen: canManageOrganization ? () => openOverlay("video-booking") : undefined,
     },
     {
       id: "payments",
@@ -665,10 +689,10 @@ const PracticeDashboardPage = ({
       icon: <CalendarDays />,
       title: "Take appointments online",
       detail: bookingDetail,
-      status: !offers || (onlineServices > 0 && needsSchedule > 0) ? "needs-attention"
+      status: !offers || (onlineServices > 0 && unbookableServices > 0) ? "needs-attention"
         : onlineServices > 0 ? "working" : staffOnly ? "optional" : "needs-setup",
       statusLabel: !offers ? (clinicians.loading ? "Checking" : "Status unavailable")
-        : onlineServices > 0 ? (needsSchedule > 0 ? "Some services need setup" : "Working")
+        : onlineServices > 0 ? (unbookableServices > 0 ? "Some services need setup" : "Working")
         : staffOnly ? "Staff booking only" : "Needs setup",
       onOpen: canManageOrganization ? (needsServiceSetup ? openServicesList : () => openOverlay("booking-reminders")) : undefined,
     },
@@ -742,7 +766,11 @@ const PracticeDashboardPage = ({
   };
 
   // With categories saved the step is a review of them (admin-v2 #s-first-run, "services saved").
-  const overlayCopy = activeOverlay === "setup-services" && practiceCategoryCodes(organization).length > 0
+  const readinessSubtitle = hasActiveClinicianSeat === false ? "Assign a clinician seat to get started"
+    : hasActiveClinicianSeat ? "Services and working hours for clinicians with an active seat" : "Services and working hours";
+  const overlayCopy = activeOverlay === "clinician-readiness"
+    ? { ...OVERLAY_COPY["clinician-readiness"], subtitle: readinessSubtitle }
+    : activeOverlay === "setup-services" && practiceCategoryCodes(organization).length > 0
     ? { ...OVERLAY_COPY["setup-services"], subtitle: "review your practice categories" }
     : activeOverlay ? OVERLAY_COPY[activeOverlay] : undefined;
   const needsServiceCategoryReview = canManageOrganization && !servicesReviewed;
@@ -842,6 +870,10 @@ const PracticeDashboardPage = ({
   ];
   const setupComplete = canManageOrganization && setup === "complete" && statusRead === "ready"
     && address === "claimed" && !confirmOwner && !shut;
+  const patientBookingOpen = setupComplete && !part2Pending && !environment.inSandboxMode
+    && portalReady && onlineServices > 0 && bookingMode === "direct";
+  const patientBookingAddress = getPatientPortalUrl(organization) || getHostedPatientPortalUrl(organization)
+    || (isHostedMount() && claimedHostname ? `https://${claimedHostname}` : undefined);
   // The dashboard is behind the staff access and practice-closure gates.
   const registrationWorkspace = setupComplete && viewerIsOwner && operatingScope !== "receiving"
     ? [STAFF_WORKSPACES.RECEPTIONIST, STAFF_WORKSPACES.PRACTITIONER].find((workspace) =>
@@ -910,7 +942,14 @@ const PracticeDashboardPage = ({
             )}
             {today}
           </p>
-          {setupComplete && <p className="practice-dashboard__setup-complete">Practice setup complete</p>}
+          {setupComplete && !part2Pending && <p className="practice-dashboard__setup-complete">Practice setup complete</p>}
+          {patientBookingOpen && (
+            <p className="text-sm text-muted-foreground">
+              Patients can now book online {patientBookingAddress ? (
+                <>at <PortalLink href={patientBookingAddress} audience="patient" className="underline">{patientBookingAddress}</PortalLink>.</>
+              ) : "through your patient portal."}
+            </p>
+          )}
           {registrationWorkspace && (
             <p className="text-sm text-muted-foreground">
               To add a patient, choose {registrationWorkspace} in the workspace menu, then select Register.
@@ -993,7 +1032,7 @@ const PracticeDashboardPage = ({
           }
         />
       )}
-      {!confirmOwner && setup === "guide" && address === "claimed" && (
+      {!confirmOwner && showSetupGuide && address === "claimed" && (
         <PracticeSetupGuide
           agency={agencySetup}
           steps={setupSteps}
@@ -1017,7 +1056,7 @@ const PracticeDashboardPage = ({
               onOpen={() => openOverlay("portal-pages")}
             />
           ) : undefined}
-          optionalStep={operatingScope === "receiving" ? undefined : <>
+          optionalStep={operatingScope === "receiving" || setup === "complete" ? undefined : <>
             {!routingChosen && canManageOrganization && (
               <div className="practice-setup__next">
                 <p>Where should incoming referrals go?</p>
@@ -1032,7 +1071,7 @@ const PracticeDashboardPage = ({
           collapseKey={onboardingCollapseKey(selectedPractitionerRole?.id, organization?.id)}
         />
       )}
-      {!confirmOwner && setup === "pages" && address === "claimed" && (
+      {!confirmOwner && setup === "pages" && !showSetupGuide && address === "claimed" && (
         <PortalPagesPending onOpen={() => openOverlay("portal-pages")} />
       )}
       {setup === "checking" && address === "claimed" && (
@@ -1130,10 +1169,19 @@ const PracticeDashboardPage = ({
       )}
       </div>
       <Sheet open={activeOverlay !== null} onOpenChange={(open) => !open && requestCloseOverlay()}>
-        <SheetContent className="ak-panel gap-0 sm:max-w-none">
+        <SheetContent
+          className="ak-panel gap-0 sm:max-w-none"
+          onOpenAutoFocus={(event) => {
+            if (activeOverlay !== "video-booking" || !(event.target instanceof HTMLElement)) return;
+            const title = event.target.querySelector<HTMLElement>('[data-slot="sheet-title"]');
+            if (!title) return;
+            event.preventDefault();
+            title.focus();
+          }}
+        >
           <OverlayFooterHost>
           <SheetHeader className="ak-overlay__header">
-            <SheetTitle>
+            <SheetTitle tabIndex={activeOverlay === "video-booking" ? -1 : undefined}>
               {activeOverlay === "address" && addressView !== "choose" ? ADDRESS_VIEW_TITLE[addressView] : inClinicianSetup ? "Set up clinician appointments" : inClinicianSeat ? "Assign a clinician seat" : agencySetup && overlayCopy?.step ? setupStepCopy(overlayCopy.step, true).todo : overlayCopy?.title}
             </SheetTitle>
             {overlayCopy?.step && stepPosition.number > 0 ? (
@@ -1151,7 +1199,9 @@ const PracticeDashboardPage = ({
           </SheetHeader>
           {/* The readiness cards stand on the page ground, as the deck draws that sheet. */}
           <div className={`ak-overlay__body flex-1${activeOverlay && PAPER_OVERLAYS.has(activeOverlay) ? " bg-paper" : ""}`}>
-          {activeOverlay === "booking-reminders" && <BookingAndRemindersPage onDirtyChange={overlayDirty.report} />}
+          {(activeOverlay === "booking-reminders" || activeOverlay === "video-booking") && (
+            <BookingAndRemindersPage onDirtyChange={overlayDirty.report} />
+          )}
           {activeOverlay === "identity" && (canManageOrganization
             ? <IdentityPanel primaryLocation={primaryLocation} onDirtyChange={overlayDirty.report} onUnsavedChange={setIdentityUnsaved} />
             : <IdentityFacts organization={organization} primaryLocation={primaryLocation} />)}
@@ -1164,8 +1214,8 @@ const PracticeDashboardPage = ({
               </OverlayActions>
             </>
           )}
-          {activeOverlay === "clinician-readiness" && <ClinicianReadinessPage onOpenBookingRules={canManageOrganization ? () => openOverlay("booking-reminders") : undefined} />}
-          {activeOverlay === "setup-clinician" && <FirstClinicianPanel onDirtyChange={overlayDirty.report} onSetupChange={setClinicianSetup} onModeChange={setClinicianMode} onSeatChange={setClinicianSeat} onInvitationsChange={onInvitationsChange} offerDraft={false} resumeOwnRole={!joinedInvitee && !pendingInvitee} resumeRoleId={joinedInvitee?.practitionerRoleId} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} />}
+          {activeOverlay === "clinician-readiness" && <ClinicianReadinessContent read={clinicians} onOpenBookingRules={canManageOrganization ? () => openOverlay("booking-reminders") : undefined} />}
+          {activeOverlay === "setup-clinician" && <FirstClinicianPanel onDirtyChange={overlayDirty.report} onSetupChange={setClinicianSetup} onModeChange={setClinicianMode} onSeatChange={setClinicianSeat} onInvitationsChange={onInvitationsChange} offerDraft={false} resumeOwnRole={!joinedInvitee && !pendingInvitee} resumeRoleId={joinedInvitee?.practitionerRoleId} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} readCurrentPractitioners={clinicians.readCurrentPractitioners} />}
           {activeOverlay === "setup-location" && (
             locationStep.mode !== "add" && stepLocation && stepZone ? (
               <div className="space-y-4" data-testid="primary-location-saved">
@@ -1317,6 +1367,9 @@ const PracticeDashboardPage = ({
           )}
           {activeOverlay === "setup-contact" && (
             <IdentityPanel variant="contact-step" onDirtyChange={overlayDirty.report} onContactSaved={closeOverlay} onSaveFailedChange={setStepNotSaved} />
+          )}
+          {activeOverlay === "setup-part2" && canDeclarePart2 && organization?.id && (
+            <Part2DeclarationSection organizationId={organization.id} onSaved={closeOverlay} onDirtyChange={overlayDirty.report} />
           )}
           {activeOverlay === "setup-services" && (
             <PracticeCategoriesStep onDirtyChange={overlayDirty.report} onDone={closeOverlay} onOpenServices={openServicesList} />

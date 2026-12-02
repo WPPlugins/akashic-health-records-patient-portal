@@ -37,7 +37,7 @@ import {
  */
 const PRACTICE_SCOPED_SETUP_STEPS = new Set(["system-related-persons", "system-insurance", "system-first-appointment"]);
 
-export const usePatientSetupSummary = (): PatientSystemTaskSummary | undefined => {
+export const usePatientSetupSummary = (sharedAppointments?: ReturnType<typeof useFhirAppointments>): PatientSystemTaskSummary | undefined => {
   const { currentUser, actingAs } = useAuthServiceContext();
   const { patientState } = usePatientServiceContext();
 
@@ -75,7 +75,9 @@ export const usePatientSetupSummary = (): PatientSystemTaskSummary | undefined =
     hasConfirmedNoRelatedPersons,
   } = useFhirClinicalLists({ autoLoad: canReadSetup });
   const { familyMemberHistoriesList, familyMemberHistoriesBundle } = useFhirFamilyMemberHistories({ autoLoad: canReadSetup });
-  const appointments = useFhirAppointments({ autoLoad: readsPracticeSteps, refreshOnEntry: readsPracticeSteps });
+  const loadAppointments = readsPracticeSteps && !sharedAppointments;
+  const ownAppointments = useFhirAppointments({ autoLoad: loadAppointments, refreshOnEntry: loadAppointments });
+  const appointments = sharedAppointments ?? ownAppointments;
 
   /**
  * HAVE THE READS ANSWERED YET? - and until they have, there is NO summary to offer.

@@ -113,9 +113,11 @@ export const RedeemClaimCodeDialog = ({
         setOutcome("That referral is already yours — nothing further to do.");
       } else if (result.arrival?.delivered) {
         setOutcome(
-          "Referral claimed and sent to the front desk. It appears in your inbound queue shortly —"
-          + " the list can take a couple of minutes to catch up.",
+          "Referral claimed and sent to the front desk. They can find it under Messages → Inbox"
+          + " as a referral to triage.",
         );
+      } else if (result.arrival?.destination === "front-desk") {
+        setOutcome("Referral claimed. We could not confirm delivery to the front desk. Check your inbound referral queue in a few minutes.");
       } else if (result.arrival?.destination === "referral-workspace") {
         // The coordinator queue is the delivery, so the server reports nothing further delivered.
         setOutcome(

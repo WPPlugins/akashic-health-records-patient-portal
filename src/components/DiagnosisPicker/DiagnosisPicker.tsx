@@ -1,3 +1,4 @@
+import { minimumSearchHint } from '../../utils/searchQuery';
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { IValueSet, useValueSetServiceContext } from "../../services";
@@ -41,6 +42,7 @@ const DiagnosisPicker = ({
   const [query, setQuery] = useState("");
   const [state, setState] = useState<SearchState>({ status: "idle" });
   const searchIdRef = useRef(0);
+  const canSearch = query.trim().length >= MIN_SEARCH_CHARS;
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -100,10 +102,13 @@ const DiagnosisPicker = ({
         aria-label={systemVersion ? "Search ICD-10-CM billing diagnoses" : "Search for a diagnosis"}
         onChange={(event) => setQuery(event.target.value)}
       />
-      {state.status === "searching" && (
+      {!disabled && query && !canSearch && (
+        <p className="text-sm text-muted-foreground" role="status">{minimumSearchHint(MIN_SEARCH_CHARS)}</p>
+      )}
+      {canSearch && state.status === "searching" && (
         <p className="text-sm text-muted-foreground">Searching…</p>
       )}
-      {state.status === "unavailable" && (
+      {canSearch && state.status === "unavailable" && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
@@ -113,14 +118,14 @@ const DiagnosisPicker = ({
           </AlertDescription>
         </Alert>
       )}
-      {state.status === "none" && (
+      {canSearch && state.status === "none" && (
         <p className="text-sm text-muted-foreground">
           {systemVersion
             ? "No ICD-10-CM diagnosis matched that search."
             : "No diagnosis matched that. Check the spelling, or describe the reason below."}
         </p>
       )}
-      {state.status === "results" && (
+      {canSearch && state.status === "results" && (
         <ul className="divide-y rounded-md border">
           {state.results.map((diagnosis) => (
             <li key={`${diagnosis.system}|${diagnosis.code}`}>

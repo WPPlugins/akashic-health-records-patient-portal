@@ -1,5 +1,6 @@
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
+import { useInFlightPatientSearch } from '../hooks/useInFlightPatientSearch';
 import type { SaveTransport } from '../utils/saveOperation';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
 import { useState, useCallback, createContext, useContext, ReactNode, useEffect, useRef } from 'react';
@@ -150,7 +151,7 @@ export const useConditionService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchConditions = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Condition>> => {
+    const readConditions = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<Condition>> => {
         return overlayHeldBundle('Condition', await fetchAllPagesAsBundle<Condition>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -161,6 +162,11 @@ export const useConditionService = () => {
             return get<Bundle<Condition>>(`${API_URL}/Condition?${params.toString()}`, options);
         }), (resource) => refersToPatient(resource, patient.id)) as Bundle<Condition>;
     }, [get]);
+
+    const searchConditions = useInFlightPatientSearch('Condition', readConditions);
+    const fetchConditions = useCallback((patient: Patient, options?: ReadOptions) =>
+        options ? readConditions(patient, options) : searchConditions(patient),
+    [readConditions, searchConditions]);
 
     const fetchConditionsWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<Condition>> => {
         const now = Date.now();
@@ -182,7 +188,7 @@ export const useConditionService = () => {
         let entries: Condition[];
 
         do {
-            bundle = await fetchConditions(patient);
+            bundle = await (forceReload || shouldReload || lastUpserted ? readConditions(patient) : fetchConditions(patient));
             entries = unpackBundle(bundle).filter((r) => !isArchived(r));
             found = lastUpserted ? entries.some(e => e.id === lastUpserted) || isHeld('Condition', lastUpserted) : true;
 
@@ -206,7 +212,7 @@ export const useConditionService = () => {
         setListRead({ patientId: patient.id, startedAt: now });
 
         return bundle;
-    }, [fetchConditions, unpackBundle, lastUpserted, shouldReload]);
+    }, [fetchConditions, readConditions, unpackBundle, lastUpserted, shouldReload]);
 
     // `fresh`: the record as stored now, never the cached copy - what a refused save shows as "saved now".
     const fetchCondition = useCallback(async (id: string, fresh = false, transport?: SaveTransport): Promise<Condition> => {

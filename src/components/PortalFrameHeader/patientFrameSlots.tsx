@@ -3,6 +3,7 @@ import { useBookAppointmentDialog } from "../BookAppointmentDialog/BookAppointme
 import { CalendarPlus, MessagesSquare, Phone } from "lucide-react";
 import type { Organization } from "fhir/r4";
 import { useAuthServiceContext } from "../../services/AuthService.tsx";
+import { usePatientMayMessagePractice } from "../../services/CommunicationService";
 import { isAdolescentSelf } from "../../utils/adolescentFeatureGate.ts";
 import { isOrglessPatientsHost } from "../../utils/hostedMount";
 import { usePatientInboxUnread } from "../PatientInbox/patientInboxContext";
@@ -213,8 +214,9 @@ export const PatientFrameUtilities = () => {
   const billingOnly = actingAs?.scope === "billing";
   const messagingOnly = actingAs?.scope === "messaging";
   // Messaging is 18+, and the drawer already leaves it out for a signed-in 12-17 patient. The same
-  // rule, on the same identity: a parent acting for their child keeps it.
-  const showMessages = !isAdolescentSelf(currentUser) && !billingOnly;
+  // rule, on the same identity. A caregiver also needs a messaging grant.
+  const canMessagePractice = usePatientMayMessagePractice();
+  const showMessages = !isAdolescentSelf(currentUser) && canMessagePractice;
   // Booking is practice-bound, and the org-less patients address has no practice to book with: its
   // drawer already leaves Appointments out, so the header does not offer a booking either.
   const showSchedule = !isOrglessPatientsHost() && !billingOnly && !messagingOnly;

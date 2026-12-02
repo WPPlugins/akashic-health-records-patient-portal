@@ -1,9 +1,9 @@
 import { ChevronRight } from "lucide-react";
-import { visitTimeOf } from "../../../../../utils/visitTimeOf";
+import { visitRowTimes } from "../../../../../utils/visitTimeOf";
 import { useNavigate } from "react-router-dom";
 
 import { OrgBadge } from "../../../../../components/ui/org-badge";
-import type { RecordEvent } from "../../../../../utils/patientRecordStream";
+import { type RecordEvent } from "../../../../../utils/patientRecordStream";
 import { withPlainTestNames } from "../../../../../utils/plainTestName";
 
 /**
@@ -73,8 +73,9 @@ export const RecordEventRow = ({
 }) => {
     const navigate = useNavigate();
     const day = dayOf(event.when);
-    const visitTime = visitTimeOf(event);
+    const { time: visitTime, otherDayBooking: bookingLabel } = visitRowTimes(event);
     const { lead, detail } = withPlainTestNames(event);
+    const description = [event.visitStatus, detail].filter(Boolean).join(" · ");
     const practice = event.organizationName?.trim();
 
     return (
@@ -100,7 +101,8 @@ export const RecordEventRow = ({
                         dangling "Visit ·". */}
                     {[lead ?? KIND_WORD[event.kind], visitTime, event.title].filter(Boolean).join(" · ")}
                 </b>
-                {detail && <span className="ahr-rs-sub">{detail}</span>}
+                {description && <span className="ahr-rs-sub">{description}</span>}
+                {bookingLabel && <span className="ahr-rs-sub">{bookingLabel}</span>}
                 {showPractice && practice && (
                     <span className="ahr-rs-org">
                         <OrgBadge name={practice} />

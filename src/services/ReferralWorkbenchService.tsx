@@ -50,6 +50,11 @@ export interface ReferralPatientCandidate {
     birthDate?: string;
 }
 
+export interface InboundReferralPatientDetails {
+    patientPhone?: string;
+    patientBirthDate?: string;
+}
+
 export type ReferralFaxField =
     | 'patientName' | 'patientBirthDate' | 'patientPhone' | 'patientAddress' | 'patientInsurance'
     | 'referringProvider' | 'referringOrganization' | 'referringPhone' | 'referringFax'
@@ -123,6 +128,8 @@ export interface ReferralClaimCode {
     code: string;
     /** Grouped `XXXX-XXXX` for reading aloud and copying off paper. */
     printed: string;
+    /** The issuing API's signup link, when its stack supports practice setup. */
+    claimUrl?: string;
     createdAt: string;
     redeemed: boolean;
 }
@@ -289,6 +296,15 @@ const scoped = (scope?: ReferralRequestScope) =>
 
 export const useReferralWorkbenchService = () => {
     const { get, post, put } = useHttpService();
+
+    const readInboundPatientDetails = useCallback(async (taskId: string, scope: ReferralRequestScope) => {
+        scope.admit();
+        const details = await get<InboundReferralPatientDetails>(
+            `${REFERRAL_API_URL}/referral/queue?inboundTask=${encodeURIComponent(taskId)}`, scoped(scope),
+        );
+        scope.admit();
+        return details;
+    }, [get]);
 
     /**
  * Record that a referral was worked, by whichever route.
@@ -758,6 +774,7 @@ export const useReferralWorkbenchService = () => {
     return {
         recordContact,
         readContactHistory,
+        readInboundPatientDetails,
         mintClaimCode,
         redeemClaimCode,
         previewReferralPacket,

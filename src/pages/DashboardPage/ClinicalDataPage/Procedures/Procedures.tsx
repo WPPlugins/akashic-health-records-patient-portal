@@ -20,6 +20,7 @@ import { SourcePractice } from '../../../../components/ui/source-practice';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
 import { recentProcedures } from '../../../../utils/recordHeadings';
 import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
+import { RecordNameFilter, matchesRecordName } from '../../../../components/RecordNameFilter/RecordNameFilter';
 
 const Procedures = () => {
     const navigate = useNavigate();
@@ -35,9 +36,13 @@ const Procedures = () => {
     // The patient's page has Last 12 months and History tabs; the first counts what the Procedures heading counts.
     const viewerIsPatientSide = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const [tab, setTab] = useState<RecordTab>('current');
+    const [nameQuery, setNameQuery] = useState('');
+    const searching = Boolean(nameQuery.trim());
     const { recent } = recentProcedures(practiceView.shown, Date.now());
     const older = practiceView.shown.filter((procedure) => !recent.includes(procedure));
-    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? recent : older;
+    const listed = !viewerIsPatientSide ? practiceView.shown
+        : searching ? practiceView.shown.filter(procedure => matchesRecordName(nameQuery, getProcedureDisplay(procedure)))
+            : tab === 'current' ? recent : older;
 
     useFhirProcedureBroadcast();
     useFhirProcedureTargetedBroadcast({
@@ -145,6 +150,9 @@ const Procedures = () => {
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
                         {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordNameFilter label="Filter procedures by name" value={nameQuery} onChange={setNameQuery} />
+                        )}
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && !searching && (
                             <RecordTabs
                                 tab={tab}
                                 onChange={setTab}
@@ -155,7 +163,7 @@ const Procedures = () => {
                             />
                         )}
                         {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
-                            <p className="text-sm text-secondary">{tab === 'current' ? 'No procedures in the last 12 months.' : 'No older procedures recorded.'}</p>
+                            <p className="text-sm text-secondary" role="status">{searching ? 'No procedures match that name.' : tab === 'current' ? 'No procedures in the last 12 months.' : 'No older procedures recorded.'}</p>
                         )}
                         {listed.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>

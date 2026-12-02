@@ -80,6 +80,7 @@ const Card = ({
   onOpen: (item: RankedItem) => void;
 }) => {
   const navigate = useNavigate();
+  const actionLabel = item.actionLabel ?? ACTION_LABEL[item.kind];
 
   // R5 (Spencer, 2026-08-14): *"they'd only have to navigate off this page if they actually need the
   // full page for that item."* So opening in place is the DEFAULT and navigating is the exception - the
@@ -112,7 +113,7 @@ const Card = ({
       <button
         type="button"
         onClick={act}
-        aria-label={item.actionLabel ?? ACTION_LABEL[item.kind]}
+        aria-label={actionLabel}
         className="absolute inset-0 z-0"
       />
 
@@ -152,6 +153,7 @@ const Card = ({
             <p className="ahr-queue-item-due"><DueLine text={item.dueLine} /></p>
           )}
           {item.progressLine && <p className="ahr-queue-item-progress">{item.progressLine}</p>}
+          {item.kind === "payment" && <span className="ak-link mt-1 inline-block" aria-hidden="true">{actionLabel}</span>}
         </div>
 
         <div className="ahr-queue-item-aside">
@@ -357,7 +359,7 @@ export const PatientQueueView = ({
             title={setupBannerOffersItems ? "Your setup steps are above" : "No items in this list yet"}
             description={
               setupBannerOffersItems
-                ? "Finish the setup steps above."
+                ? undefined
                 : "Forms to fill in, messages to answer and bills to pay appear here."
             }
             action={

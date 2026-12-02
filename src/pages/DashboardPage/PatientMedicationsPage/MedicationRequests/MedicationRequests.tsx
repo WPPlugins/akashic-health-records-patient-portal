@@ -18,6 +18,8 @@ import { mayEditRecord } from '../../../../utils/recordEditability';
 import { useSeatStanding } from '../../../../utils/seatStanding';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { MedicationCard } from '../../../../components/MedicationCard/MedicationCard';
+import { RecordNameFilter, matchesRecordName } from '../../../../components/RecordNameFilter/RecordNameFilter';
+import { medicationNameOf } from '../../../../utils/medicationName';
 import { requestMeaning } from '../../../../utils/medicationMeaning';
 import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
 import { caregiverRecordSubject } from '../../../../utils/caregiverRecordSubject';
@@ -44,11 +46,13 @@ const MedicationRequests = () => {
   const [selectedMedicationRequest, setSelectedMedicationRequest] =
     useState<MedicationRequest | null>(null);
   const [statusFilter, setStatusFilter] = useState<"current" | "past" | "all">("current");
+  const [nameQuery, setNameQuery] = useState("");
   // The record's practice context: its own prescriptions under a named practice; the empty state speaks for the whole record.
   const practiceView = useRecordPracticeView(medicationRequestsList, recordPracticeId);
   useRetireOnPracticeChange(() => {
     setSelectedMedicationRequest(null);
     setStatusFilter("current");
+    setNameQuery("");
   });
   const nativeRequests = practiceView.shown.filter((request) => !isFromAnotherHealthSystem(request));
   const importedRequests = isPatientOrProxy
@@ -67,8 +71,10 @@ const MedicationRequests = () => {
   }
   const matchesStatus = (request: MedicationRequest) => !isPatientOrProxy
     || statusFilter === "all" || statusGroup(request) === statusFilter;
-  const shownRequests = nativeRequests.filter(matchesStatus);
-  const shownImportedRequests = importedRequests.filter(matchesStatus);
+  const matchesNameAndStatus = (request: MedicationRequest) =>
+    matchesStatus(request) && matchesRecordName(nameQuery, medicationNameOf(request));
+  const shownRequests = nativeRequests.filter(matchesNameAndStatus);
+  const shownImportedRequests = importedRequests.filter(matchesNameAndStatus);
 
   useFhirMedicationRequestBroadcast();
   useFhirMedicationRequestTargetedBroadcast({
@@ -155,7 +161,12 @@ const MedicationRequests = () => {
       </div>
 
       {isPatientOrProxy && !loading && !error && answered && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-end gap-2">
+          {counts.all > 0 && <RecordNameFilter label="Filter prescriptions by name" value={nameQuery} onChange={value => {
+            if (!nameQuery.trim() && value.trim()) setStatusFilter("all");
+            setNameQuery(value);
+            setSelectedMedicationRequest(null);
+          }} />}
           <label htmlFor="prescription-status">Status</label>
           <select
             id="prescription-status"
@@ -206,7 +217,7 @@ const MedicationRequests = () => {
             subject
               ? `Medicines prescribed for ${subject} appear here. To ask about one, message the prescribing practice.`
               : isPatientOrProxy
-              ? "Medicines a clinician prescribes for you appear here. To ask about one, message your practice."
+              ? "Your prescriptions appear here. If you have a question about a medicine, ask the clinician who prescribed it."
               : "Prescribe one with Add above."
           }
           data-testid="medication-requests-empty"
@@ -231,7 +242,9 @@ const MedicationRequests = () => {
         </div>
       ) : (
         <div className="space-y-2 mt-3">
-          {isPatientOrProxy && counts.all > 0 && shownRequests.length === 0 && shownImportedRequests.length === 0 && (
+          {isPatientOrProxy && counts.all > 0 && shownRequests.length === 0 && shownImportedRequests.length === 0 && (nameQuery.trim() ? (
+            <p className="text-sm text-secondary" role="status">No prescriptions match that name.</p>
+          ) : (
             <EmptyState
               icon={FileText}
               title={statusFilter === "current" ? "No active prescriptions" : "No stopped or completed prescriptions"}
@@ -241,7 +254,7 @@ const MedicationRequests = () => {
                 </Button>
               )}
             />
-          )}
+          ))}
           {medicationRequestsList.length !== 0 ? (
             <>
               <RecordPracticeNote view={practiceView} />

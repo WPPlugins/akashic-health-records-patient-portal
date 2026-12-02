@@ -66,16 +66,19 @@ const sameState = (a: CareAccessState, b: CareAccessState) =>
   a.allowBillingPay === b.allowBillingPay;
 
 // Change what someone can do: changes are staged and written once, on Save. Closing the sheet discards them.
-// A helper switched in through this very link reads their own authority; the grants read belongs to the
-// account owner and refuses them.
+// A switched-in helper reads their own link from their proxy list. Another person's grant is read-only
+// in this view and the server checks whether the caller is the child's current guardian.
 const CareAccess = ({ actingAs, ...props }: CareAccessProps) =>
   actingAs && actingAs.relatedPersonId === props.relatedPerson.id ? (
     <OwnLinkAccess link={actingAs} showHead={props.showHead} />
   ) : (
-    <GrantEditor {...props} />
+    <GrantEditor {...props} readOnlyFor={actingAs ? actingAs.subjectName?.trim() || "this person" : undefined} />
   );
 
-const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction, written, subjectIsMinor = false }: Omit<CareAccessProps, "actingAs">) => {
+const GrantEditor = ({
+  relatedPerson, onSaved, showHead = true, secondaryAction, written, subjectIsMinor = false, readOnlyFor,
+}: Omit<CareAccessProps, "actingAs"> & { readOnlyFor?: string }) => {
+  const readOnly = readOnlyFor !== undefined;
   const { getAuthorityForRelatedPerson, putAuthority } =
     useRelatedPersonAuthorityService();
   const lifetime = useLifetime();
@@ -180,10 +183,10 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
           if (readInFlight.current === controller) readInFlight.current = null;
         });
       if (!mine()) return;
-      const kept = unconfirmedFor(relatedPersonId);
+      const kept = readOnly ? undefined : unconfirmedFor(relatedPersonId);
       setUnfinished(kept);
       setOnItsWay(isOnItsWay(kept?.intent.requestId));
-      setPendingAt(grant?.state === "pending" && typeof grant.generation === "number" ? grant.generation : undefined);
+      setPendingAt(!readOnly && grant?.state === "pending" && typeof grant.generation === "number" ? grant.generation : undefined);
       // Ended is known and final: nothing is drawn as what they may do, and nothing is changed from it.
       if (grant && isEndedGrant(grant)) {
         setEnded(true);
@@ -200,7 +203,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
       // A decision still being written, unreadable, or a link this list cannot vouch for: neither shown nor
       // changed from.
       if (grant && !isSettledGrant(grant)) {
-        answeredUnsettled = grant.state !== "pending";
+        answeredUnsettled = readOnly || grant.state !== "pending";
         throw new Error(`care access grant is ${grant.state}`);
       }
       if (afterSave && typeof grant?.generation !== "number") return;
@@ -236,15 +239,18 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
   const [onItsWay, setOnItsWay] = useState(false);
   const lockedForReadRef = useRef(false);
   lockedForReadRef.current = loadFailed;
-  useEffect(() => onAuthoritySaveChange((changed) => {
-    if (changed !== relatedPersonId) return;
-    const kept = unconfirmedFor(relatedPersonId);
-    setUnfinished(kept);
-    const travelling = isOnItsWay(kept?.intent.requestId);
-    setOnItsWay(travelling);
-    // Only a card that could not show the grant reads again: one that just saved reads its own answer back.
-    if (!travelling && lockedForReadRef.current) setLoadAttempt((attempt) => attempt + 1);
-  }), [relatedPersonId]);
+  useEffect(() => {
+    if (readOnly) return;
+    return onAuthoritySaveChange((changed) => {
+      if (changed !== relatedPersonId) return;
+      const kept = unconfirmedFor(relatedPersonId);
+      setUnfinished(kept);
+      const travelling = isOnItsWay(kept?.intent.requestId);
+      setOnItsWay(travelling);
+      // Only a card that could not show the grant reads again: one that just saved reads its own answer back.
+      if (!travelling && lockedForReadRef.current) setLoadAttempt((attempt) => attempt + 1);
+    });
+  }, [relatedPersonId, readOnly]);
 
   // A grant the list cannot show yet (a person just invited, whom the search has not caught up with; a decision
   // another page is still writing) is read again by itself, a few times and further apart, while the page is in
@@ -295,7 +301,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
       readInFlight.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [relatedPersonId, loadAttempt, written, viewer]);
+  }, [relatedPersonId, loadAttempt, written, viewer, readOnly]);
 
   if (!relatedPersonId) return null;
 
@@ -323,7 +329,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
     !identityLoading && proofingStatus === "verified" ? "identity verified" : "",
   ].filter(Boolean).join(" · ");
 
-  const locked = loading || saving || loadFailed || endedHere || !isThisPerson;
+  const locked = readOnly || loading || saving || loadFailed || endedHere || !isThisPerson;
   const dirty = !sameState(draft, saved) || choosingAgain;
 
   // A pending decision nothing here can finish (made in another browser, or kept past its time): what they may do is
@@ -357,6 +363,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
 
   /** Save the staged choices, or finish a change the server never confirmed, exactly as it was sent. */
   const save = async (finish?: UnconfirmedAuthoritySave) => {
+    if (readOnly) return;
     const current = begin();
     const madeFor = viewerEpoch();
     let next: CareAccessState;
@@ -455,6 +462,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
 
       <div className="care-access-card">
         {!showHead && <p className="care-access-group">What they may do{spinner}</p>}
+        {readOnlyFor && <p className="care-access-note">Permissions are read-only while you&rsquo;re acting for {readOnlyFor}.</p>}
 
         {endedHere && (
           <div role="status" className="care-access-alert">
@@ -465,14 +473,14 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
           </div>
         )}
 
-        {(loadFailed || (loading && unreadable)) && isThisPerson && (unfinished && onItsWay ? (
+        {(loadFailed || (loading && unreadable)) && isThisPerson && (!readOnly && unfinished && onItsWay ? (
           // Still on its way from this page: nothing is unconfirmed yet, and the card reads again when it answers.
           <div role="status" className="care-access-alert">
             <p className="care-access-alert-text">
               Saving what this person may do&hellip;
             </p>
           </div>
-        ) : pendingAt !== undefined && unfinished ? (
+        ) : !readOnly && pendingAt !== undefined && unfinished ? (
           // A change made here was never confirmed, so what is in force is not known until it is finished.
           <div role="alert" className="care-access-alert">
             <p className="care-access-alert-text">
@@ -482,7 +490,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
               Finish saving
             </button>
           </div>
-        ) : pendingAt !== undefined ? (
+        ) : !readOnly && pendingAt !== undefined ? (
           // Pending, and not this browser's to finish: reading again cannot settle it, choosing again can.
           <div role="alert" className="care-access-alert">
             <p className="care-access-alert-text">
@@ -506,7 +514,9 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
         ) : (
           <div role="alert" className="care-access-alert">
             <p className="care-access-alert-text">
-              We couldn&rsquo;t load what this person may do, so nothing here can be changed yet.
+              {readOnly
+                ? "We couldn’t load what this person may do."
+                : "We couldn’t load what this person may do, so nothing here can be changed yet."}
             </p>
             <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
               Try again
@@ -579,7 +589,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
         {saveError && <p role="alert" className="care-access-error">{saveError}</p>}
 
         {/* No Cancel: the sheet's X already discards the draft. */}
-        <div className="care-access-actions">
+        {!readOnly && <div className="care-access-actions">
           {secondaryAction}
           <button
             type="button"
@@ -589,7 +599,7 @@ const GrantEditor = ({ relatedPerson, onSaved, showHead = true, secondaryAction,
           >
             {saving ? "Saving…" : "Save"}
           </button>
-        </div>
+        </div>}
       </div>
     </section>
   );

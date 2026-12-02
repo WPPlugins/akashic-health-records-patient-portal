@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAuthServiceContext, usePatientServiceContext } from "../../../services";
-import { useFhirTasks, useRouteAuthorization } from "../../../hooks";
+import { useFhirAppointments, useFhirTasks, useRouteAuthorization } from "../../../hooks";
+import { useVisitLookup } from "../../../hooks/useVisitRecords";
 import { NO_PACKETS, PacketSummaryReader, packetRefreshKey, type PatientPacketSummaries } from "../../../hooks/usePatientPacketSummaries.ts";
 import AccountSummary from "./AccountSummary.tsx";
 import HomeWelcome from "./HomeWelcome.tsx";
@@ -24,43 +25,8 @@ import { HomeAppointments } from "./HomeAppointments";
 const HomePage = () => {
   const { USER_ROLES, currentUser, userRole, actingAs } = useAuthServiceContext();
   usePatientAppointmentsStayCurrent();
-
-  // Asked ONCE, HERE, because this is the only component that renders the banner and the queue as
-  // siblings and can therefore see both. The queue's empty state offers "Message the front desk", and
-  // `UrgentBanner` renders the identical button when `offersMessageAction` - so on an urgent notice the
-  // two would sit one above the other, and the cell below would be claiming nothing needs the patient
-  // while the banner above says something does.
-  // Deliberately NOT read inside `PatientQueue`: that hook reaches `usePatientServiceContext`, which
-  // gave the queue a service dependency for a button and turned all five of tests red on a
-  // context error. A prop keeps the queue renderable with nothing but a router.
-  const urgentNotice = usePatientUrgentNotice();
   // Messaging is 18+: a signed-in 12-17 patient gets no message action anywhere on the home.
   const canMessage = !isAdolescentSelf(currentUser);
-
-  // The patient's packets, read here for the queue below as the banner facts are, and only while a packet form is listed.
-  const { tasksList } = useFhirTasks({ autoLoad: false });
-  const patientId = usePatientServiceContext().patientState?.id;
-  const packetRefresh = packetRefreshKey(tasksList ?? []);
-  const [packetRead, setPacketRead] = useState<PatientPacketSummaries>(NO_PACKETS);
-
-  /**
- * AND THE SECOND THING ONLY THIS COMPONENT CAN SEE: is the banner already offering the patient their
- * setup steps?
- *
- * MEASURED 2026-09-13 on the patient portal: the banner listed FIVE outstanding setup items and the
- * cell directly beneath it read *"Nothing needs you yet"*. Spencer settled the shape in his own
- * patient-home run - the cell *"stands down when the banner is already offering it - for truthfulness,
- * not tidiness: otherwise this cell announces nothing needs the patient while the banner says
- * something does."*
- *
- * ASKED THROUGH `chooseBannerOccupant`, NOT off the summary, and that is the load-bearing part. The
- * slot holds ONE occupant and urgency wins it; a queue that read "is there a setup summary" would
- * stand down for a banner that is showing an urgent notice instead, trading a false *"nothing needs
- * you"* for a silent one. The question is whether the banner is offering THESE items, so the same
- * chooser that decides what renders decides what the cell may claim.
- */
-  const setupSummary = usePatientSetupSummary();
-  const bannerOccupant = chooseBannerOccupant(urgentNotice, setupSummary);
 
   useRouteAuthorization({
     allowedRoles: [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON],
@@ -94,9 +60,26 @@ const HomePage = () => {
     // It must wrap all three consumers. Unprovided the hook returns `undefined` rather than throwing,
     // which is safe but silent - so the guard asserts this wrapper is here.
     <PatientUnpaidInvoicesProvider>
-    <PatientHomeReferralsProvider>
-    {/* Card 280 — the CONTAINER the wide layouts measure. Not the viewport: this app is a mount inside
-        someone else's page, so the only width that is true is this element's. */}
+      <PatientHomeReferralsProvider>
+        <PracticeHome canMessage={canMessage} readerIsHelper={readsForAnother({ userRole, USER_ROLES, actingAs })} />
+      </PatientHomeReferralsProvider>
+    </PatientUnpaidInvoicesProvider>
+  );
+};
+
+const PracticeHome = ({ canMessage, readerIsHelper }: { canMessage: boolean; readerIsHelper: boolean }) => {
+  // One appointment search and one linked-visit read feed the count and the next appointment.
+  const appointments = useFhirAppointments({ refreshOnEntry: !readerIsHelper });
+  const visitOf = useVisitLookup(appointments.listIsThisPatients ? appointments.appointmentsList ?? [] : []);
+  const setup = usePatientSetupSummary(appointments);
+  const banner = chooseBannerOccupant(usePatientUrgentNotice(), setup);
+  const { tasksList } = useFhirTasks({ autoLoad: false });
+  const patientId = usePatientServiceContext().patientState?.id;
+  const packetRefresh = packetRefreshKey(tasksList ?? []);
+  const [packetRead, setPacketRead] = useState<PatientPacketSummaries>(NO_PACKETS);
+
+  // The wide layout measures this container because Home may mount inside another page.
+  return (
     <div className="ak-home">
       {/* 🔻 THE IN-PAGE HEADER CARD IS GONE — card 305 R1, from Spencer's review of the built page.
           It repeated the practice's name that the frame already shows, so the name was on screen
@@ -108,7 +91,7 @@ const HomePage = () => {
       {/* Card 279 / spec §4 — ONE banner slot, zero or one occupant, urgency decides. Above the
           summary because it is the only thing allowed to interrupt the ranking, and it earns that by
           disappearing completely when it is done. */}
-      <PatientHomeBanner canMessage={canMessage} />
+      <PatientHomeBanner canMessage={canMessage} occupant={banner} />
 
       {/* Under the banner, where the deck frames put the page title. */}
       <HomeWelcome />
@@ -116,19 +99,19 @@ const HomePage = () => {
       {/* Card 278 / D3b — the four counts that ARE the navigation. Sits between the header and the
           queue, which is where the spec puts it: it answers "is there anything I haven't seen?" before
           the queue answers "what needs me first". */}
-      <AccountSummary hideMessages={!canMessage} />
+      <AccountSummary hideMessages={!canMessage} visitOf={visitOf} />
 
       {packetRefresh && <PacketSummaryReader patientId={patientId} refresh={packetRefresh} onRead={setPacketRead} />}
       <PatientHomeColumns
+        appointments={appointments}
+        visitOf={visitOf}
         packetRead={packetRefresh ? packetRead : undefined}
-        urgentBannerOffersMessaging={Boolean(canMessage && urgentNotice && offersMessageAction(urgentNotice))}
+        urgentBannerOffersMessaging={canMessage && banner.kind === "urgent" && offersMessageAction(banner.notice)}
         canMessage={canMessage}
-        setupBannerOffersItems={bannerOccupant.kind === "setup"}
-        readerIsHelper={readsForAnother({ userRole, USER_ROLES, actingAs })}
+        setupBannerOffersItems={banner.kind === "setup"}
+        readerIsHelper={readerIsHelper}
       />
     </div>
-    </PatientHomeReferralsProvider>
-    </PatientUnpaidInvoicesProvider>
   );
 };
 

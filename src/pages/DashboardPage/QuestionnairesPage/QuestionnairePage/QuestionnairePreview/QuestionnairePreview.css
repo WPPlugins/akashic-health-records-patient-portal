@@ -44,6 +44,30 @@
     cursor: pointer;
 }
 
+#akashic-health-records-patient-portal-root .ahr-q-hidden-field {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px dashed var(--line);
+    border-radius: 6px;
+    color: var(--ink-muted);
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+#akashic-health-records-patient-portal-root .ahr-q-hidden-field:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+#akashic-health-records-patient-portal-root .ahr-q-hidden-label {
+    font-size: 12px;
+    font-weight: 600;
+}
+
 #akashic-health-records-patient-portal-root .ahr-q-group-children {
     margin-left: 32px;
 }

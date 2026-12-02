@@ -45,7 +45,7 @@ export const DeskInboxRow = ({ avatar, name, chip, preview, time, unread, select
 export type DeskDirectoryRowProps = {
     avatar: React.ReactNode;
     name: React.ReactNode;
-    sub?: string;
+    sub?: React.ReactNode;
     onOpen: () => void;
     /** The practitioner deck's flat directory row (.trow) rather than the desk deck's card. */
     flat?: boolean;

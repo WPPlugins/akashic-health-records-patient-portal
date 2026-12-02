@@ -58,7 +58,7 @@ interface Props {
 
 const PANEL_TITLE: Record<OwedPanelKind, string> = {
     notes: 'Notes to finish',
-    messages: 'Messages awaiting your reply',
+    messages: 'Conversations awaiting your reply',
     results: 'Results to review',
 };
 

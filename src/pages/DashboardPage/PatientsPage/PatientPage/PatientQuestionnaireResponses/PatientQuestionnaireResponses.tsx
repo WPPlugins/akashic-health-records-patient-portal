@@ -1,32 +1,32 @@
 import { useNavigate } from 'react-router-dom';
 import { Item, ItemGroup } from "../../../../../components/ui/item-group";
-import { FormProvider, useForm } from 'react-hook-form';
 import { Icon } from "../../../../../components/ui/icon";
 import { Flex, FlexItem, FlexBlock } from '../../../../../components/ui/flex';
 import { Text } from '../../../../../components/ui/text';
 import { Spacer } from '../../../../../components/ui/spacer';
-import { Disabled } from '../../../../../components/ui/disabled';
 import { Modal } from '../../../../../components/ui/wp-modal-shim';
 // warning / check / commentEditLink are RETURNED BY getStatusIcon() and fed to the
 // WordPress icon component in the status row - a separate sweep, and invisible to a
 // naive per-icon grep because the reference is a `return`, not a JSX attribute.
 import { ExternalLink, Pencil, TriangleAlert as warning, Check as check, FilePen as commentEditLink } from 'lucide-react';
-import { Questionnaire, QuestionnaireResponse } from 'fhir/r4';
-import { useQuestionnaireServiceContext, useQuestionnaireResponseServiceContext, useAuthServiceContext } from '../../../../../services';
+import { QuestionnaireResponse } from 'fhir/r4';
+import { useQuestionnaireResponseServiceContext, useAuthServiceContext } from '../../../../../services';
 import { AppSpinner, ScrollableTab, FhirQuestionnaireResponseDisplay } from '../../../../../components';
 import { ResourceListStatus } from '../../../../../components/ui/resource-list-status';
 import { PRACTICE_AGREEMENTS_LABEL } from '../../../../../components/OrgAgreements/orgAgreements';
 import { DismissibleAlert } from '../../../../../components/ui/dismissible-alert';
 import { Button } from '../../../../../components/ui/button';
-import { describeFetchFailure } from '../../../../../utils/fetchFailureMessage';
+import QuestionnaireAnswers from '../../../../../components/QuestionnaireAnswers/QuestionnaireAnswers';
+import { QuestionnaireTaskAssignmentModal } from '../../../../../components/QuestionnaireTaskAssignmentModal/QuestionnaireTaskAssignmentModal';
 import { formatDate } from '../../../../../utils/dateUtils.ts';
+import { patientHasLogin } from '../../../../../utils/cognitoIdentity';
+import { isFrontDeskWorkspace } from '../../../../../utils/deskDiagnosticTasks';
 import "./PatientQuestionnaireResponses.css";
 import { useQuestionnaireTitles } from '../../../../../hooks/useQuestionnaireTitles';
 import { ANSWERS_AWAITING_AGREEMENTS_MESSAGE, ANSWERS_WITHHELD_MESSAGE, answersWithheld } from '../../../../../utils/answersWithheld';
 import { usePatientServiceContext } from '../../../../../services';
 import { useOptionalOrgAuthorizationServiceContext } from '../../../../../services/OrgAuthorizationService.tsx';
 import { STAFF_INTAKE_FORMS_LABEL } from '../staffChartSections';
-import QuestionnairePreview from '../../../QuestionnairesPage/QuestionnairePage/QuestionnairePreview/QuestionnairePreview.tsx';
 import {
     useFhirQuestionnaireResponseBroadcast,
     useFhirQuestionnaireResponses,
@@ -36,23 +36,35 @@ import React, { useEffect, useState } from 'react';
 
 const QuestionnaireResponsesPage = () => {
     const navigate = useNavigate();
-    const { userRole, USER_ROLES } = useAuthServiceContext();
+    const auth = useAuthServiceContext();
+    const { userRole, USER_ROLES, wpOrganization, currentUser, selectedWorkspace } = auth;
     // Patients and helpers enter through "Forms you filled in". Staff have a separate Intake forms tab.
     const formsReader = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const resourceLabel = formsReader ? "forms" : STAFF_INTAKE_FORMS_LABEL.toLowerCase();
     const { loading, error, refusalReason, clearError, questionnaireResponsesList, attempted, answersNotReadBack, retryAnswersNotReadBack } = useFhirQuestionnaireResponses();
-    const { fetchAnsweredQuestionnaire, transformFromFhirQuestionnaire } = useQuestionnaireServiceContext();
     const { getQuestionnaireResponseDisplay } = useQuestionnaireResponseServiceContext();
     const formTitles = useQuestionnaireTitles(questionnaireResponsesList.map((response: QuestionnaireResponse) => response.questionnaire));
-    const [showResponse, setShowResponse] = useState(false);
-    // - kept separate from the LIST's `error`: the list loaded fine, one row's viewer did not.
-    const [viewError, setViewError] = useState<string | null>(null);
+    const [answersId, setAnswersId] = useState<string>();
     const [selectedQuestionnaireResponse, setSelectedQuestionnaireResponse] = useState<QuestionnaireResponse | null>(null);
     const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
 
     // Withheld answers have two reasons: this role never reads them, or the patient has not signed yet.
     const { patientState } = usePatientServiceContext();
+    const canAssignForm = isFrontDeskWorkspace(auth) && !!patientState?.id &&
+        [USER_ROLES.RECEPTIONIST, USER_ROLES.PRACTITIONER].includes(userRole as string);
+    const assignmentScope = `${wpOrganization?.current?.id ?? ''}|${currentUser?.fhir?.id ?? ''}|${selectedWorkspace ?? userRole}|${patientState?.id ?? ''}`;
+    const [assigningFor, setAssigningFor] = useState<string>();
+    const assigning = canAssignForm && assigningFor === assignmentScope;
+    const [formAssignmentBlocked, setFormAssignmentBlocked] = useState(false);
     const getConsentStatuses = useOptionalOrgAuthorizationServiceContext()?.getConsentStatuses;
+    useEffect(() => {
+        if (!assigning || !patientState?.id || !getConsentStatuses) return;
+        let cancelled = false;
+        getConsentStatuses(patientState.id)
+            .then(({ mayTreat }) => { if (!cancelled) setFormAssignmentBlocked(mayTreat === false); })
+            .catch(() => undefined);
+        return () => { cancelled = true; };
+    }, [assigning, assignmentScope, patientState?.id, getConsentStatuses]);
     const anyWithheld = questionnaireResponsesList.some((response: QuestionnaireResponse) => answersWithheld(response));
     const [awaitingAgreements, setAwaitingAgreements] = useState(false);
     useEffect(() => {
@@ -78,12 +90,6 @@ const QuestionnaireResponsesPage = () => {
             setSelectedQuestionnaireResponse(null);
         }
     });
-
-    const methods = useForm({
-        defaultValues: {}
-    });
-
-    const { reset, watch } = methods;
 
     const getStatusIcon = (status: string) => {
         switch (status) {
@@ -128,41 +134,8 @@ const QuestionnaireResponsesPage = () => {
         navigate(questionnaireResponse.id as string, { relative: 'path' });
     };
 
-    /**
- * - the catch used to be `console.error` and nothing else, so a failure here was
- * INDISTINGUISHABLE FROM A DEAD BUTTON. A patient pressed View Answers, the request 404'd on a
- * doubled path, and the screen did not move: no dialog, no message, no way to tell whether the
- * record was empty, still loading, or broken. The URL is fixed, but a fetch that fails silently
- * would hide the next failure just as completely.
- *
- * `describeFetchFailure` rather than a hand-written string, because whether to say
- * *"please try again"* is a property of the RESPONSE - telling someone to retry a 403 is an
- * instruction that can never succeed.
- */
-    const viewResponse = async (event: any, questionnaireResponse: QuestionnaireResponse) => {
-        event.preventDefault();
-        event.stopPropagation();
-
-        setViewError(null);
-
-        // No questionnaire recorded at all is a different fact from a failed load, and it is not an
-        // error - there is simply nothing to render the answers against.
-        if (!questionnaireResponse.questionnaire) {
-            setViewError('We cannot show these answers because their form is missing.');
-            return;
-        }
-
-        try {
-            const questionnaire: Questionnaire = await fetchAnsweredQuestionnaire(questionnaireResponse);
-            const transformedQuestionnaire = transformFromFhirQuestionnaire(questionnaire, questionnaireResponse, 'recorded');
-
-            reset(transformedQuestionnaire);
-            setShowResponse(true);
-        } catch (error) {
-            console.error('Failed to load questionnaire:', error);
-            setViewError(describeFetchFailure(error, 'We could not open these answers'));
-        }
-    };
+    const answers = answersId ? questionnaireResponsesList.find(response => response.id === answersId) : undefined;
+    const answersForm = formTitles[answers?.questionnaire ?? ''];
 
     const isAuthorizedToEdit = () => {
         return userRole && [USER_ROLES.PRACTITIONER].includes(userRole as string);
@@ -175,6 +148,35 @@ const QuestionnaireResponsesPage = () => {
                     <h2 className="ak-section-title">{STAFF_INTAKE_FORMS_LABEL}</h2>
                     <p className="ak-field-help">Answers to intake forms and other questionnaires appear here. See {PRACTICE_AGREEMENTS_LABEL} in Profile for signed agreements.</p>
                 </div>
+            )}
+            {canAssignForm && patientState && (
+                assigning ? (
+                    formAssignmentBlocked ? (
+                        <div className="ak-notice" role="status">
+                            <p>Record the patient&apos;s practice agreements on the Profile tab before assigning a form.</p>
+                            <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setAssigningFor(undefined)}>
+                                Back
+                            </button>
+                        </div>
+                    ) : (
+                        <QuestionnaireTaskAssignmentModal
+                            isOpen
+                            presentation="inline"
+                            patient={patientState}
+                            formTitle="Assign form"
+                            formDescription={patientHasLogin(patientState) ? undefined : 'The patient needs to sign in to the patient portal to fill out this form.'}
+                            submitLabel="Assign form"
+                            onClose={() => setAssigningFor(undefined)}
+                        />
+                    )
+                ) : (
+                    <button type="button" className="btn btn-blue-ghost-sm" onClick={() => {
+                        setFormAssignmentBlocked(false);
+                        setAssigningFor(assignmentScope);
+                    }}>
+                        Assign form
+                    </button>
+                )
             )}
             <Spacer margin="8"/>
 
@@ -203,13 +205,6 @@ const QuestionnaireResponsesPage = () => {
                 </DismissibleAlert>
             )}
 
-            {viewError && (
-                <DismissibleAlert status="error"
-                                  onDismiss={() => setViewError(null)}
-                                  className="mb-4">
-                    <span data-testid="questionnaire-response-view-failed">{viewError}</span>
-                </DismissibleAlert>
-            )}
 
             <>
                 {loading ? (
@@ -277,7 +272,7 @@ const QuestionnaireResponsesPage = () => {
                                                                         <button
                                                                             type="button"
                                                                             className="btn btn-blue-ghost-sm"
-                                                                            onClick={(event: any) => viewResponse(event, questionnaireResponse)}
+                                                                            onClick={() => setAnswersId(questionnaireResponse.id)}
                                                                         >
                                                                             <ExternalLink />
                                                                             View Answers
@@ -327,20 +322,10 @@ const QuestionnaireResponsesPage = () => {
                     </ScrollableTab>
                 )}
 
-                {/* Response Modal */}
-                {showResponse && (
-                    <Modal style={{ width: '70%', height: '90%' }}
-                           title={`Preview: ${watch('title') ?? 'Untitled'}`}
-                           onRequestClose={() => setShowResponse(false)}>
-                        <FormProvider {...methods}>
-                            <Disabled>
-                                <form>
-                                    <div style={{ paddingBottom: 16 }}>
-                                        <QuestionnairePreview/>
-                                    </div>
-                                </form>
-                            </Disabled>
-                        </FormProvider>
+                {answers && !answersWithheld(answers) && (
+                    <Modal title={getQuestionnaireResponseDisplay(answers, answersForm?.state === 'ready' ? answersForm.title : undefined)}
+                           onRequestClose={() => setAnswersId(undefined)}>
+                        <QuestionnaireAnswers response={answers} heading="Submitted answers" emptyMessage="No answers were recorded." />
                     </Modal>
                 )}
 

@@ -1,4 +1,6 @@
 import { X } from "lucide-react";
+import { Link } from "react-router-dom";
+import { FRONT_DESK_HOME } from "../PortalFrameHeader/frontDeskHeaderAction";
 import { FrontDeskClaimStrip } from "./FrontDeskClaimStrip";
 import {
   TRIAGE_CLAIM_VOCABULARY,
@@ -49,6 +51,7 @@ export type ReferralArrivalItemProps = {
  * needs no name.
  */
   matchState?: ReferralMatchState;
+  canBook?: boolean;
   claim: ThreadClaimState | undefined;
   viewerAccountId: string | undefined;
   nameFor: (accountId: string) => string | undefined;
@@ -69,6 +72,7 @@ export const ReferralArrivalItem = ({
   onClose,
   onMatchPatient,
   matchState = { kind: "unknown" },
+  canBook,
 }: ReferralArrivalItemProps) => (
   <div className="flex h-full flex-col">
     <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-2">
@@ -115,13 +119,23 @@ export const ReferralArrivalItem = ({
         /* THE ACTION IS GONE, NOT DISABLED. A disabled button says "you may not do this"; the truth is
  that the work is done, and offering it at all is what let two receptionists match one referral
  to two different patients. It does not name the patient - see the type's own note. */
-        <p
-          className="mt-4 text-sm text-secondary"
-          data-testid="referral-already-matched"
-        >
-          Already matched to a patient
-          {matchState.state ? ` — now ${matchState.state} in Referrals` : " and now in Referrals"}.
-        </p>
+        <div className="mt-4 space-y-2">
+          <p className="text-sm text-secondary">
+            {matchState.state ? `This referral is ${matchState.state} in Referrals.` : "This referral is in Referrals."}
+          </p>
+          {canBook && claim?.claimed && viewerAccountId && claim.claimedByAccountId === viewerAccountId &&
+            (matchState.state === "claimed" || matchState.state === "delivered") && (
+              <>
+                <p className="text-sm text-secondary">
+                  If the patient is new to your practice, use Register new patient in the booking form.
+                  Confirm their details with them and use their existing record when a match is found.
+                </p>
+                <Link className="btn btn-blue" to={FRONT_DESK_HOME} state={{ frontDeskAction: "book" }}>
+                  Book appointment
+                </Link>
+              </>
+            )}
+        </div>
       ) : (
         onMatchPatient && (
           <>

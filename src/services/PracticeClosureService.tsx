@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { environment } from "../environments/environment.ts";
 import { HttpError, useHttpService, type RequestAdmission } from "./HttpService.tsx";
 import { useAuthServiceContext } from "./AuthService.tsx";
 import { isPermanentDenial } from "../utils/fetchFailureMessage";
+import { onViewerChange, viewerEpoch } from "../utils/writeThroughHold";
 
 // api-service routes: `apiUrl`, never `fhirBaseApi`.
 const API_URL = environment.apiUrl;
@@ -148,26 +149,27 @@ export const usePracticeClosureService = () => {
 export const usePracticeClosure = (organizationId: string | undefined, { poll = true }: { poll?: boolean } = {}) => {
   const { readClosure } = usePracticeClosureService();
   const { currentOrganization, setWpOrganization } = useAuthServiceContext();
-  // Keyed by practice, so a switch shows checking rather than the last practice's answer.
-  const [result, setResult] = useState<{ organizationId: string; view: ClosureView }>();
+  const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const key = organizationId ? `${viewer}|${organizationId}` : undefined;
+  const [result, setResult] = useState<{ key: string; view: ClosureView }>();
   const [reads, setReads] = useState(0);
 
   useEffect(() => {
-    if (!organizationId) return;
+    if (!key || !organizationId) return;
     let active = true;
     readClosure(organizationId)
-      .then((read) => active && setResult({ organizationId, view: read }))
+      .then((read) => active && setResult({ key, view: read }))
       .catch((error: unknown) => active && setResult({
-        organizationId,
+        key,
         view: error instanceof HttpError && isPermanentDenial(error.status) ? "denied" : "failed",
       }));
     return () => {
       active = false;
     };
-  }, [organizationId, readClosure, reads]);
+  }, [key, organizationId, readClosure, reads]);
 
-  const closing = poll && Boolean(result && result.organizationId === organizationId
-    && typeof result.view !== "string" && result.view.closure?.status === "closing");
+  const view: ClosureView = result && result.key === key ? result.view : "checking";
+  const closing = poll && typeof view !== "string" && view.closure?.status === "closing";
   // Only the closure read repeats; closing runs in server batches and nothing else shows its progress.
   useEffect(() => {
     if (!closing) return;
@@ -175,9 +177,7 @@ export const usePracticeClosure = (organizationId: string | undefined, { poll = 
     return () => window.clearInterval(timer);
   }, [closing]);
 
-  const readActive = result && result.organizationId === organizationId && typeof result.view !== "string"
-    ? result.view.active
-    : undefined;
+  const readActive = typeof view !== "string" ? view.active : undefined;
   // The rest of the app keys its quiet on the practice being active, so it hears a closure or a reopen here.
   useEffect(() => {
     if (readActive === undefined || !currentOrganization || currentOrganization.id !== organizationId) return;
@@ -186,7 +186,6 @@ export const usePracticeClosure = (organizationId: string | undefined, { poll = 
   }, [readActive, currentOrganization, organizationId, setWpOrganization]);
 
   const reload = useCallback(() => setReads((count) => count + 1), []);
-  const view: ClosureView = result && result.organizationId === organizationId ? result.view : "checking";
   return { view, reload };
 };
 
@@ -199,7 +198,10 @@ export const isStaffOfInactivePractice = (
 /** Closed to its staff: inactive, and no read has shown it free of a closure. */
 type PracticeRef = { id?: string; active?: boolean; meta?: { versionId?: string } } | null | undefined;
 export type ClosureGate = "open" | "checking" | "closed" | "unconfirmed";
-export const useClosureGateDetail = (organization: PracticeRef): { gate: ClosureGate; isOwner: boolean; retry: () => void } => {
+type ClosureGateDetail = { gate: ClosureGate; isOwner: boolean; retry: () => void };
+export const PracticeClosureGateContext = createContext<ClosureGateDetail | undefined>(undefined);
+export const useClosureGateDetail = (organization: PracticeRef): ClosureGateDetail => {
+  const inherited = useContext(PracticeClosureGateContext);
   const { currentUser } = useAuthServiceContext();
   const inactive = organization?.active === false;
   // The public copy read before sign-in carries no `active`; until the record or the closure answers, a
@@ -207,7 +209,8 @@ export const useClosureGateDetail = (organization: PracticeRef): { gate: Closure
   // Signed out there is nothing to hold, and a closure read is refused.
   const unread = Boolean(currentUser) && Boolean(organization?.id)
     && organization?.active === undefined && !organization?.meta?.versionId;
-  const { view, reload: retry } = usePracticeClosure(inactive || unread ? organization?.id : undefined, { poll: false });
+  const { view, reload: retry } = usePracticeClosure(!inherited && (inactive || unread) ? organization?.id : undefined, { poll: false });
+  if (inherited) return inherited;
   const isOwner = typeof view !== "string" && view.isOwner;
   if (!inactive && !unread) return { gate: "open", isOwner, retry };
   if (typeof view !== "string" && !isUnderClosure(view)) return { gate: "open", isOwner, retry };

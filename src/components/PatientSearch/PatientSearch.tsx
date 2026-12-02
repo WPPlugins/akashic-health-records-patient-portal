@@ -13,6 +13,8 @@ import { usePatientServiceContext, useFhirServiceContext } from '../../services'
 import { isRefusedRead } from '../../utils/fetchFailureMessage';
 import { FhirHumanNameDisplay, formatFhirHumanName } from '../../utils/fhirHumanName';
 
+const MIN_PATIENT_SEARCH_LENGTH = 2;
+
 interface PatientSearchProps {
     label?: string;
     context: string;
@@ -65,11 +67,12 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
         // The previous answer is not this query's: nothing from it stays to be picked while this one loads.
         setPatientSearchResults([]);
         setSearchFailure(undefined);
-        if (!searchTerm || searchTerm.length < 2) return;
+        const query = searchTerm.trim();
+        if (query.length < MIN_PATIENT_SEARCH_LENGTH) return;
 
         setPatientSearchLoading(true);
         try {
-            const patients = search ? await search(searchTerm) : unpackBundle(await searchPatients(searchTerm));
+            const patients = search ? await search(query) : unpackBundle(await searchPatients(query));
             if (generation.current !== mine) return;
             setPatientSearchResults(patients);
             setSearchFailure(undefined);
@@ -193,6 +196,7 @@ const PatientSearch: React.FC<PatientSearchProps> = ({
                                         <ComboboxControl
                                                          label={label}
                                                          isLoading={patientSearchLoading}
+                                                         minSearchLength={MIN_PATIENT_SEARCH_LENGTH}
                                                          emptyMessage={searchFailure ? null : undefined}
                                                          // The options are the server's answer to what was typed.
                                                          filterOptions={false}

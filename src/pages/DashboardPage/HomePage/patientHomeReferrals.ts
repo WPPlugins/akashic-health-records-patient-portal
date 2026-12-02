@@ -16,6 +16,6 @@ export const PatientHomeReferralsContext = createContext<PatientHomeReferrals>(N
 
 export const usePatientHomeReferrals = (): PatientHomeReferrals => useContext(PatientHomeReferralsContext);
 
-/** A referral still waits on the patient until it is booked. */
+/** Booking is the step the patient can act on. Choosing a practice is staff work. */
 export const openReferrals = (referrals: PatientReferral[]): PatientReferral[] =>
-  referrals.filter((referral) => referral.stage !== "booked");
+  referrals.filter((referral) => referral.stage === "book" && (!referral.onAkashic || Boolean(referral.practiceOrganizationId)));

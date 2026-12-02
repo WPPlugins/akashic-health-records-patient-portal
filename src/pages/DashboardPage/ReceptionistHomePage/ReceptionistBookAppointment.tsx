@@ -35,7 +35,7 @@ import {
 import { getScheduleSlotIncrement, slotStartTimes, windowEndOnDay } from '../../../config/scheduleSlotIncrement';
 import { slotReadWindow } from '../../../utils/booking/slotReadWindow';
 import { visitReasonMissing, visitReasonToSave } from '../../../utils/booking/visitReasonToSave';
-import { deskBusyRanges, readBusyTimes } from '../../../utils/booking/busyTimes';
+import { deskBusyRanges, nextSendStanding, pickedTimeStanding, readBusyTimes, type SendStanding } from '../../../utils/booking/busyTimes';
 import { useHeldSlotBroadcast } from './useHeldSlotBroadcast';
 import { toast } from 'sonner';
 import {
@@ -96,6 +96,7 @@ import { useAuthServiceContext } from '../../../services/AuthService';
 import { useStaffPermissionServiceContext } from '../../../services/StaffPermissionService';
 import { NoVisitServicesNotice } from './NoVisitServicesNotice';
 import { canBeBookedAsClinician } from '../../../utils/booking/clinicianSeatGate';
+import { fixGuidance } from '../../../utils/booking/blockerFixOwner';
 import { useSeatStanding } from '../../../utils/seatStanding';
 import {
     frontDeskRelaxations,
@@ -174,7 +175,10 @@ import {
 } from '../../../utils/booking/videoOnlyBlock';
 import { bookingServiceGateSatisfied } from '../../../utils/booking/serviceFirstBooking';
 import { monthAvailability, dateUnavailableReason } from '../../../utils/booking/bookingDateAvailability';
-import { schedulesForPractitioner, unionAvailability, scheduleCoveringDate, blocksAtChosenSite, blocksOfChosenKind } from '../../../utils/booking/practitionerScheduleUnion';
+import {
+    schedulesForPractitioner, unionAvailability, scheduleCoveringDate, blocksAtChosenSite,
+    blocksOfChosenKind, blocksCoveringDate,
+} from '../../../utils/booking/practitionerScheduleUnion';
 import {
     useOrgAuthorizationServiceContext,
     type OrgAuthorizationStatusValue,
@@ -185,6 +189,8 @@ import {
 import {
     deskBookingLocation,
     deskScheduleLocationRefs as getScheduleLocationRefs,
+    deskVisitSiteChoice,
+    deskVisitSiteOptions,
     replaceDeskVisitLocation,
     siteForChosenBlock,
     siteForWhere,
@@ -214,7 +220,7 @@ import { applyCustomTaskEdit } from '../../../utils/customTaskEdit';
 import { appointmentFollowUpLines, visitEncounterLineOf } from '../../../utils/appointmentVersion';
 import type { SaveOperation } from '../../../utils/saveOperation';
 import { isRecordChanged } from '../../../utils/recordChanged';
-import { isSaveRetired, useSaveScope } from '../../../utils/saveOperation';
+import { isSaveRetired, useSaveScope, type SaveTransport } from '../../../utils/saveOperation';
 import { bookNewAppointment } from '../../../utils/booking/bookNewAppointment';
 import { HttpError } from '../../../services/HttpService';
 import { newerAppointment, useAppointmentEditBasis } from '../../../hooks/useAppointmentEditBasis';
@@ -249,8 +255,8 @@ interface ReceptionistBookAppointmentProps {
     assignedTasks?: Task[];
     assignedTasksLoading?: boolean;
     assignedTasksError?: string;
-    /** `practiceZone` is the clock the times were picked on, so a confirmation can name it beside the viewer's. */
-    onAppointmentCreated?: (appointment: Appointment, practiceZone?: string) => void;
+    /** The clock used for the booking and the schedule the new slot was saved on, when known. */
+    onAppointmentCreated?: (appointment: Appointment, practiceZone?: string, savedOn?: Schedule) => void;
     /** Also given the schedule block the visit was saved on, so the next Edit opens on that block. */
     onAppointmentUpdated?: (appointment: Appointment, savedOn?: Schedule) => void;
     onAppointmentSaved?: (appointment: Appointment, previousStart?: string) => void;
@@ -492,7 +498,7 @@ const getExistingTaskTypeLabel = (task: Task): string => {
     }
 
     if (kind === 'custom') {
-        return 'Custom Task';
+        return 'Custom task';
     }
 
     return 'Task';
@@ -788,8 +794,10 @@ const EditableReceptionistBookAppointment = ({
     const typeFieldId = fieldId('type');
     const serviceFieldId = fieldId('service');
     const locationFilterFieldId = fieldId('location-filter');
+    const visitSiteFieldId = fieldId('visit-site');
     const roleFilterFieldId = fieldId('role-filter');
     const practitionerFieldId = fieldId('practitioner');
+    const videoGuidanceId = fieldId('video-guidance');
     const statusFieldId = fieldId('status');
     const requestIsPending = Boolean(appointment && getReceptionistAppointmentStatus(appointment) === 'pending');
     const descriptionFieldId = fieldId('description');
@@ -1017,6 +1025,7 @@ const EditableReceptionistBookAppointment = ({
     const [availabilityEvents, setAvailabilityEvents] = useState<AvailabilityEvent[]>([]);
     const [slotReadAttempt, setSlotReadAttempt] = useState(0);
     const [submitting, setSubmitting] = useState(false);
+    const [confirmingCompletion, setConfirmingCompletion] = useState(false);
     const [submissionLabel, setSubmissionLabel] = useState(isEditMode ? 'Updating...' : 'Booking...');
     /**
      * WHAT THE SERVER SAID WHEN IT REFUSED THE BOOKING, ON THE SCREEN RATHER THAN IN THE CONSOLE.
@@ -1073,6 +1082,7 @@ const EditableReceptionistBookAppointment = ({
     // A new booking belongs to the patient it was asked for: choosing another, or another person signing in, retires it.
     const editScope = useSaveScope(appointment?.status === 'cancelled' ? `${appointment.id}:cancelled` : appointment?.id ?? (selectedPatient?.id ? `new-booking:${selectedPatient.id}` : undefined), () => {
         setSubmitting(false);
+        setConfirmingCompletion(false);
         setSubmissionLabel(appointment ? 'Updating...' : 'Booking...');
     });
     // A save saved with something left unfinished on the schedule.
@@ -1138,7 +1148,7 @@ const EditableReceptionistBookAppointment = ({
     useFhirScheduleBroadcast();
     const { error: practitionersLoadError } = useFhirPractitioners({ refreshOnMount: true });
     useFhirPractitionerRoleBroadcast();
-    const { locationsList } = useFhirLocations();
+    const { locationsList, loading: sitesLoading, error: sitesError, loadLocations } = useFhirLocations();
     const { healthcareServicesList, healthcareServicesBundle, loading: servicesLoading, error: servicesError } = useFhirHealthcareServices();
 
     const appointmentTypeOptions = useMemo(() => {
@@ -1277,9 +1287,6 @@ const EditableReceptionistBookAppointment = ({
         [subjectPending, subjectConsent, selectedPatient],
     );
 
-    const canShowDateAndTime = Boolean(serviceGateSatisfied && selectedSchedule && selectedAppointmentType);
-    const canShowPrepItems = Boolean(selectedPatient && serviceGateSatisfied && selectedSchedule && selectedAppointmentType && selectedDate && selectedTime);
-
     // Effective appointment duration for the chosen service: per-service override org default 1 hour.
     const orgDefaultDurationMinutes = getOrganizationPolicyFlags(
         wpOrganization.current ?? undefined,
@@ -1342,36 +1349,6 @@ const EditableReceptionistBookAppointment = ({
         setTaskMutationError(undefined);
     }, [appointment?.id]);
 
-    // The date picker and its times must share the site's calendar, including the hour around midnight.
-    const practiceZone = useMemo(() => {
-        if (!selectedSchedule) return null;
-        const site = scheduleSiteFor(selectedSchedule, practitionerRole ?? undefined, locationsList);
-        return resolveBookingTimeZone({ site, organization: currentOrganization });
-    }, [selectedSchedule, practitionerRole, locationsList, currentOrganization]);
-    useEffect(() => {
-        if (!practiceZone || isEditMode) return;
-        const now = new Date();
-        const siteMonth = calendarDateInZone(now, practiceZone).slice(0, 7);
-        setSelectedMonth(month => month === getMonthKey(now) ? siteMonth : month);
-    }, [practiceZone, isEditMode]);
-
-    const monthOptions = useMemo(
-        () => {
-            const today = new Date(`${calendarDateInZone(new Date(), practiceZone ?? viewerTimeZone())}T12:00:00`);
-            return Array.from({ length: 12 }).map((_, index) => {
-                const date = addMonths(getStartOfMonth(today), index);
-
-                return {
-                    value: getMonthKey(date),
-                    label: getMonthLabel(date),
-                };
-            });
-        },
-        [practiceZone],
-    );
-
-    const dateOptions = useMemo(() => bookingMonthDates(selectedMonth, new Date(), practiceZone), [selectedMonth, practiceZone]);
-
     // (B41) - which of this month's dates the CHOSEN practitioner can actually be booked on.
     // The availability windows are already in hand the moment a practitioner is selected; the dialog only
     // ever consulted them one date at a time, AFTER the date had been picked and the slots fetched.
@@ -1394,23 +1371,40 @@ const EditableReceptionistBookAppointment = ({
         return undefined;
     }, [extractReferenceType, practitionersList]);
 
+    const getEligibleVisitSites = useCallback(
+        (role?: PractitionerRole) => deskVisitSiteOptions(locationsList, role, selectedService),
+        [locationsList, selectedService],
+    );
+    const scheduleEndedAtSite = useCallback(
+        (schedule: Schedule, site?: Location, now?: Date) => scheduleHasEnded(
+            schedule, resolveBookingTimeZone({ site, organization: currentOrganization }), now,
+        ),
+        [currentOrganization],
+    );
+
     const seatStanding = useSeatStanding();
     const bookableSchedules = useMemo(
         () => selectableSchedules.filter((s) => {
-            if (!getScheduleBookingFlags(s).allowBooking) return false;
+            if (s.active === false || !getScheduleBookingFlags(s).allowBooking) return false;
             // Exclude schedules owned by a deactivated practitioner (PractitionerRole.active === false). The
             // schedule is preserved and reappears automatically once they're reactivated.
             const role = getScheduleRole(s);
             if (role && role.active === false) return false;
-            // A period that ended where it runs has no times left to offer.
-            const zone = resolveBookingTimeZone({ site: scheduleSiteFor(s, role, locationsList), organization: currentOrganization });
-            if (scheduleHasEnded(s, zone)) return false;
+            if (s.planningHorizon?.end) {
+                const sites = getScheduleLocationRefs(s, role).length === 0 ? getEligibleVisitSites(role) : [];
+                const now = new Date();
+                // An All locations block remains offered while it is still running at an eligible site.
+                const ended = sites.length > 0
+                    ? sites.every((site) => scheduleEndedAtSite(s, site, now))
+                    : scheduleEndedAtSite(s, scheduleSiteFor(s, role, locationsList), now);
+                if (ended) return false;
+            }
             // AND EXCLUDE ANYBODY WITHOUT A CLINICIAN SEAT. Until this line the only eligibility test was
             // "does this schedule list this service?", so attaching a clinical service to a receptionist's
             // schedule made them bookable - offered, selected, written, and never refused.
             return canBeBookedAsClinician(s, role, seatStanding);
         }),
-        [selectableSchedules, getScheduleRole, seatStanding, locationsList, currentOrganization],
+        [selectableSchedules, getScheduleRole, seatStanding, locationsList, getEligibleVisitSites, scheduleEndedAtSite],
     );
 
     const roleFilterOptions = useMemo(() => {
@@ -1541,6 +1535,67 @@ const EditableReceptionistBookAppointment = ({
         selectedService,
     ]);
 
+    // A new visit on an All locations row needs a physical destination. Keep this choice visible
+    // even if the date later re-points to a more specific block at that site.
+    const bookingBlock = chosenBlock ?? selectedSchedule;
+    const bookingRole = bookingBlock ? getScheduleRole(bookingBlock) ?? practitionerRole ?? undefined : undefined;
+    const needsVisitSite = Boolean((!isEditMode || isPlacement) && bookingBlock
+        && getScheduleLocationRefs(bookingBlock, bookingRole).length === 0);
+    const visitSiteOptions = useMemo(() => needsVisitSite
+        ? getEligibleVisitSites(bookingRole)
+        : [], [needsVisitSite, getEligibleVisitSites, bookingRole]);
+    const nowForSiteExpiry = new Date();
+    const endedVisitSiteIds = new Set(bookingBlock
+        ? visitSiteOptions.filter((site) => scheduleEndedAtSite(bookingBlock, site, nowForSiteExpiry)).map((site) => site.id)
+        : []);
+    const visitSiteId = deskVisitSiteChoice(visitSiteOptions, selectedLocationFilter);
+    const siteMissing = needsVisitSite && !visitSiteId;
+    const visitSiteEnded = endedVisitSiteIds.has(visitSiteId);
+    const visitSiteEndedMessage = 'This schedule has ended at the selected location. Choose another location or practitioner.';
+    const locationForTimes = needsVisitSite ? visitSiteId : selectedLocationFilter;
+    const canShowDateAndTime = Boolean(serviceGateSatisfied && selectedSchedule && selectedAppointmentType && !siteMissing && !visitSiteEnded);
+    const canShowPrepItems = Boolean(selectedPatient && canShowDateAndTime && selectedDate && selectedTime);
+    const prepItemsTitle = isEditMode ? 'Patient tasks' : 'Optional patient tasks';
+
+    const visitSite = visitSiteOptions.find((site) => site.id === visitSiteId);
+    const getBookingClockSite = useCallback(
+        (schedule: Schedule, role?: PractitionerRole) => {
+            if (visitSite && getScheduleLocationRefs(schedule, role).length === 0) return visitSite;
+            return scheduleSiteFor(schedule, role, locationsList);
+        },
+        [visitSite, locationsList],
+    );
+
+    // The date picker and its times must share the site's calendar, including the hour around midnight.
+    const practiceZone = useMemo(() => {
+        if (!selectedSchedule) return null;
+        const site = getBookingClockSite(selectedSchedule, practitionerRole ?? undefined);
+        return resolveBookingTimeZone({ site, organization: currentOrganization });
+    }, [selectedSchedule, practitionerRole, getBookingClockSite, currentOrganization]);
+    useEffect(() => {
+        if (!practiceZone || isEditMode) return;
+        const now = new Date();
+        const siteMonth = calendarDateInZone(now, practiceZone).slice(0, 7);
+        setSelectedMonth(month => month === getMonthKey(now) ? siteMonth : month);
+    }, [practiceZone, isEditMode]);
+
+    const monthOptions = useMemo(
+        () => {
+            const today = new Date(`${calendarDateInZone(new Date(), practiceZone ?? viewerTimeZone())}T12:00:00`);
+            return Array.from({ length: 12 }).map((_, index) => {
+                const date = addMonths(getStartOfMonth(today), index);
+
+                return {
+                    value: getMonthKey(date),
+                    label: getMonthLabel(date),
+                };
+            });
+        },
+        [practiceZone],
+    );
+
+    const dateOptions = useMemo(() => bookingMonthDates(selectedMonth, new Date(), practiceZone), [selectedMonth, practiceZone]);
+
     /**
  * Drop a location choice ONLY once the filters stop offering it - and never merely because some
  * other filter moved.
@@ -1566,8 +1621,9 @@ const EditableReceptionistBookAppointment = ({
         if (!selectedLocationFilter) return;
         if (locationFilterOptions.some((option) => option.id === selectedLocationFilter)) return;
         if (chosenBlockLocationOptions.some((option) => option.id === selectedLocationFilter)) return;
+        if (visitSiteOptions.some((option) => option.id === selectedLocationFilter)) return;
         setSelectedLocationFilter('');
-    }, [locationFilterOptions, chosenBlockLocationOptions, selectedLocationFilter]);
+    }, [locationFilterOptions, chosenBlockLocationOptions, selectedLocationFilter, visitSiteOptions]);
 
     // An edit shows where the visit is until someone changes Where. The video option appears only once the
     // visit's service is known, so a seed taken earlier is cleared above; this puts it back.
@@ -1606,6 +1662,10 @@ const EditableReceptionistBookAppointment = ({
                 if (!blockServesLocation(schedule, blockLocationIds, selection.location, onlyVirtual(locationsList)[0]?.id)) {
                     return false;
                 }
+                if (roleLocations.length === 0) {
+                    const site = locationsList.find((location) => location.id === selection.location);
+                    if (site && scheduleEndedAtSite(schedule, site)) return false;
+                }
             }
             // Service-first: only schedules that OFFER the selected service (its HealthcareService actor ref).
             // The service is REQUIRED for a new booking (Spencer, 2026-08-03) - it is what determines which
@@ -1621,16 +1681,16 @@ const EditableReceptionistBookAppointment = ({
             }
             return true;
         },
-        [getScheduleRole, getScheduleLocationRefs, locationsList],
+        [getScheduleRole, getScheduleLocationRefs, locationsList, scheduleEndedAtSite],
     );
 
     const deskSelection = useMemo<FrontDeskSelection>(
         () => ({
             role: selectedRoleFilter || undefined,
-            location: selectedLocationFilter || undefined,
+            location: locationForTimes || undefined,
             service: selectedVisitService || undefined,
         }),
-        [selectedRoleFilter, selectedLocationFilter, selectedVisitService],
+        [selectedRoleFilter, locationForTimes, selectedVisitService],
     );
 
     const filteredSchedules = useMemo(() => {
@@ -1725,6 +1785,10 @@ const EditableReceptionistBookAppointment = ({
 
         return refusals;
     }, [pickerSchedules, getScheduleRole, getScheduleLocationRefs, locationsList, selectedService, wpOrganization]);
+
+    const videoGuidance = [...scheduleVideoRefusals.values()].includes(VIDEO_ONLY_PRACTICE_DISABLED)
+        ? fixGuidance('ORG_TELEHEALTH_DISABLED', canManage('organization')).text
+        : undefined;
 
     /**
      * The one sentence the FIELD can state, for the case the card was raised on: every practitioner
@@ -1945,7 +2009,7 @@ const EditableReceptionistBookAppointment = ({
                 initializedEditAppointmentIdRef.current = appointment.id;
                 editBasis.open(appointment);
                 setSelectedPatient(nextPatient);
-                setPatientSearch(formatFhirHumanName(nextPatient.name, { emptyText: 'Selected Patient' }));
+                setPatientSearch(formatFhirHumanName(nextPatient.name, { emptyText: 'Selected patient' }));
 
                 if (scheduling) {
                     setSelectedSchedule(scheduling.nextSchedule);
@@ -2191,7 +2255,7 @@ const EditableReceptionistBookAppointment = ({
                 events: getScheduleAvailabilityEvents(
                     schedule,
                     transformFromFhirPractitionerRole(role),
-                    scheduleSiteFor(schedule, role, locationsList),
+                    getBookingClockSite(schedule, role),
                 ) as Array<AvailabilityEvent & { extendedProps?: { type?: string } }>,
             };
         });
@@ -2214,7 +2278,7 @@ const EditableReceptionistBookAppointment = ({
             virtualLocationId,
         );
         return blocksAtChosenSite(blocksOfChosenKind(perBlock, chosenBlock, videoOnly), chosenSiteId);
-    }, [filteredSchedules, practitioner, getScheduleRole, getScheduleAvailabilityEvents, transformFromFhirPractitionerRole, getScheduleLocationRefs, locationsList, chosenSiteId, chosenBlock]);
+    }, [filteredSchedules, practitioner, getScheduleRole, getScheduleAvailabilityEvents, transformFromFhirPractitionerRole, getScheduleLocationRefs, locationsList, chosenSiteId, chosenBlock, getBookingClockSite]);
 
     useEffect(() => {
         if (!selectedSchedule || !practitionerRole) {
@@ -2232,11 +2296,7 @@ const EditableReceptionistBookAppointment = ({
     /**
  * THE DAY IS FILED AGAINST THE BLOCK THAT ACTUALLY COVERS IT.
  *
- * The union above answers *"can this day be booked"*. Everything downstream is still a question about
- * ONE schedule - the slot fetch, the timezone the hours are written in, and the block the appointment
- * is filed against. Choosing a Thursday from the union and leaving `selectedSchedule` on the Mon/Wed
- * block would file the booking against a block that does not contain it, which is the same defect one
- * level down.
+ * A Thursday selected from the union must be booked on a block that covers Thursday.
  *
  * It re-points ONLY when a different block owns the date. Setting it unconditionally would fight
  * the user's own choice on a day two blocks share, and re-pointing to the same value every render is
@@ -2266,6 +2326,7 @@ const EditableReceptionistBookAppointment = ({
     const reloadEditedAppointment = async () => {
         const appointmentId = appointment?.id;
         if (!appointmentId) return;
+        setConfirmingCompletion(false);
         editScope.renew();
         const reading = editScope.start();
         setReloading(true);
@@ -2314,31 +2375,39 @@ const EditableReceptionistBookAppointment = ({
     // practice clock the write is refused; the viewer's clock only gives that refusal something to sit beside.
     const gridZone = practiceZone ?? viewerTimeZone();
 
-    // The selected day's busy times, read on the clock the grid draws that day on. Keyed on the schedule, the
-    // date and that clock, so one clinician's busy times never gate another's and a changed clock reads again.
-    const slotKey = selectedSchedule?.id && selectedDate ? `${selectedSchedule.id}|${selectedDate}|${gridZone}` : undefined;
+    // The picker offers all of these blocks' windows. Held times from one block cover only its own hours.
+    const busySchedules = useMemo(() => {
+        if (!selectedSchedule?.id || !selectedDate) return [];
+        const covering = blocksCoveringDate(practitionerSchedulesWithEvents, selectedDate, gridZone);
+        return covering.length ? covering.map(({ schedule }) => schedule) : [selectedSchedule];
+    }, [gridZone, practitionerSchedulesWithEvents, selectedDate, selectedSchedule]);
+    const slotKey = busySchedules.length
+        ? `${busySchedules.map(({ id }) => id).sort().join(',')}|${selectedDate}|${gridZone}`
+        : undefined;
     const readSlots = useCallback(async (key: string) => {
         const [, date, zone] = key.split('|');
         const { start, end } = slotReadWindow(date, [zone]);
         try {
-            // The practitioner's held time anywhere rides with this Schedule's Slots: either failing is not free.
-            return await readBusyTimes([selectedSchedule as Schedule], start, end, {
+            // Every block's Slots and held-time read have to succeed before the picker offers a time.
+            return await readBusyTimes(busySchedules, start, end, {
                 fetchSlots, fetchHeldTimes, unpack: (bundle) => filterAndUnpackBundle(bundle, 'Slot') as Slot[],
             });
         } catch (error) {
             console.error('Failed to load slots:', error);
             throw error;
         }
-    }, [fetchSlots, fetchHeldTimes, filterAndUnpackBundle, selectedSchedule]);
+    }, [busySchedules, fetchSlots, fetchHeldTimes, filterAndUnpackBundle]);
     // Failed is not free.
     const slotRead = useKeyedRead(slotKey, readSlots, slotReadAttempt);
     const slots = useMemo(() => (slotRead.status === 'ready' ? slotRead.value.slots : []), [slotRead]);
     const heldTimes = useMemo(() => (slotRead.status === 'ready' ? slotRead.value.held : []), [slotRead]);
     const slotsFailed = slotRead.status === 'failed';
     const loadingSlots = slotRead.status === 'pending';
-    // A saved change to this Schedule's time, such as a confirmed cancellation, reads the shown day again.
+    // A booking or cancellation on any block contributing to the picker can change the list.
     useHeldSlotBroadcast((slot) => {
-        if (slotKey && slot.schedule?.reference === `Schedule/${selectedSchedule?.id}`) setSlotReadAttempt((attempt) => attempt + 1);
+        if (slotKey && busySchedules.some(({ id }) => slot.schedule?.reference === `Schedule/${id}`)) {
+            setSlotReadAttempt((attempt) => attempt + 1);
+        }
     });
 
     const bookableDates = useMemo(
@@ -2371,7 +2440,7 @@ const EditableReceptionistBookAppointment = ({
 
 
     const selectedPatientLine = selectedPatient
-        ? [formatFhirHumanName(selectedPatient.name, { emptyText: 'Selected Patient' }), patientSearchResultLine(selectedPatient)]
+        ? [formatFhirHumanName(selectedPatient.name, { emptyText: 'Selected patient' }), patientSearchResultLine(selectedPatient)]
             .filter(Boolean).join(' · ')
         : '';
     const canShowPatientSearchDropdown = isPatientSearchOpen && patientSearch.trim().length > 0 && !selectedPatient;
@@ -2383,7 +2452,7 @@ const EditableReceptionistBookAppointment = ({
         if (activePatientId) document.getElementById(activePatientId)?.scrollIntoView?.({ block: 'nearest' });
     }, [activePatientId]);
 
-    // This Schedule's busy Slots and the practitioner's held time anywhere; a visit being moved keeps its own time
+    // The blocks' busy Slots and the practitioner's held time; a visit being moved keeps its own time
     // while its own host is the practitioner being booked, on whichever of their Schedules it moves to.
     const busyRanges = useMemo(() => deskBusyRanges({
         slots,
@@ -2458,6 +2527,37 @@ const EditableReceptionistBookAppointment = ({
                 })),
         [availabilityEvents, blockStartTimes, busyRanges, gridZone, selectedDate, selectedDurationMinutes, practiceZoneNotice],
     );
+
+    const pickStanding = pickedTimeStanding(slotRead.status, selectedTime, availableTimeOptions.map(({ value }) => value));
+    // A details-only edit can keep the exact stored interval on its original schedule, even off the current grid.
+    const keepsOwnTime = Boolean(appointment?.id && !isPlacement && selectedSchedule?.id
+        && selectedSchedule.id === initialScheduleIdRef.current && practiceZone && selectedDate && selectedTime && selectedEndTime
+        && zonedWallClockToInstant(selectedDate, selectedTime, practiceZone).getTime() === Date.parse(appointment.start ?? '')
+        && zonedWallClockToInstant(intervalEndDate(selectedDate, selectedTime, selectedEndTime), selectedEndTime, practiceZone).getTime()
+            === Date.parse(appointment.end ?? ''));
+    const pickedTimeUnavailable = pickStanding === 'retire-pick' && !keepsOwnTime;
+    const timeCanBeSaved = slotRead.status === 'ready' && (keepsOwnTime || pickStanding === 'actionable');
+    const sendTimeStanding: SendStanding = {
+        epoch: JSON.stringify([slotKey, slotReadAttempt, selectedSchedule?.id, selectedDurationMinutes, selectedEndTime]),
+        standing: timeCanBeSaved ? 'actionable' : pickStanding,
+        picked: selectedTime,
+    };
+    const sendTimeStandingRef = useRef(sendTimeStanding);
+    sendTimeStandingRef.current = nextSendStanding(sendTimeStandingRef.current, sendTimeStanding);
+
+    const requireBookableTime = () => {
+        if (timeCanBeSaved) return true;
+        setBookingRefusal('Check the available times and choose a time before saving.');
+        return false;
+    };
+    const timesChanged = 'Available times changed. Check the time and try again.';
+    const admitTimeHold = (transport: SaveTransport, timeAtPress: SendStanding): SaveTransport => ({
+        ...transport,
+        admit: (phase) => {
+            transport.admit(phase);
+            if (phase !== 'answer' && timeAtPress !== sendTimeStandingRef.current) throw new Error(timesChanged);
+        },
+    });
 
     const resetPreparedTaskState = () => {
         setTaskAssignmentAction('');
@@ -2817,7 +2917,7 @@ const EditableReceptionistBookAppointment = ({
         resetPreparedTaskState();
         setSeededFrom(undefined);
         setSelectedPatient(patient);
-        setPatientSearch(formatFhirHumanName(patient.name, { emptyText: 'Selected Patient' }));
+        setPatientSearch(formatFhirHumanName(patient.name, { emptyText: 'Selected patient' }));
         closePatientSearch();
     };
 
@@ -3256,7 +3356,7 @@ const EditableReceptionistBookAppointment = ({
 
     const handleTimeChange = (time: string) => {
         setSelectedTime(time);
-        // selectedEndTime is derived from the start + duration by the sync effect above.
+        setSelectedEndTime(getEndTime(time, selectedDurationMinutes));
     };
 
     const createAppointmentPayload = (): Appointment | undefined => {
@@ -3340,7 +3440,7 @@ const EditableReceptionistBookAppointment = ({
         const savedParticipants = resolvesLocation
             ? replaceDeskVisitLocation(participants, deskBookingLocation(
                 selectedSchedule ? getScheduleLocationRefs(selectedSchedule, practitionerRole ?? undefined) : [],
-                selectedLocationFilter,
+                locationForTimes || ((!isEditMode || isPlacement) ? chosenSiteId ?? '' : ''),
                 practitionerRole,
                 locationsList,
             ))
@@ -3444,6 +3544,16 @@ const EditableReceptionistBookAppointment = ({
         return failedItems;
     };
 
+    const requireVisitSite = () => {
+        if (bookingBlock && visitSite && scheduleEndedAtSite(bookingBlock, visitSite)) {
+            toast.error(visitSiteEndedMessage, { position: 'top-right' });
+            return false;
+        }
+        if (!siteMissing) return true;
+        toast.error('Choose a location for this visit before saving.', { position: 'top-right' });
+        return false;
+    };
+
     const handleBookAppointment = async () => {
         if (bookedAppointment) {
             return;
@@ -3462,6 +3572,8 @@ const EditableReceptionistBookAppointment = ({
             });
             return;
         }
+        if (!requireVisitSite() || !requireBookableTime()) return;
+        const timeAtPress = sendTimeStandingRef.current;
 
         // A service the practice switched off is booked only as an edited visit's own; the server refuses it too.
         const inactiveRefusal = inactiveSelectionRefusal({ selectedService, currentServiceId: currentVisitServiceId, isEditMode });
@@ -3569,6 +3681,11 @@ const EditableReceptionistBookAppointment = ({
             // Kept before the Slot or the booking is sent; an earlier booking for this patient still unknown is checked instead.
             const bookingOperation = await deskBooking.begin();
             begun = bookingOperation;
+            if (!operation.belongs() || timeAtPress !== sendTimeStandingRef.current) {
+                if (operation.belongs()) setBookingRefusal(timesChanged);
+                await deskBooking.abandonIfUnsent(bookingOperation);
+                return;
+            }
             const slotData = {
                 status: 'busy' as const,
                 start: zonedWallClockToInstant(selectedDate, selectedTime, practiceZone).toISOString(),
@@ -3579,7 +3696,8 @@ const EditableReceptionistBookAppointment = ({
 
             const booking = await bookNewAppointment({
                 operation,
-                hold: () => createSlot(transformToFhirSlot(slotData, selectedSchedule)),
+                hold: () => createSlot(transformToFhirSlot(slotData, selectedSchedule), undefined,
+                    admitTimeHold(operation.transport, timeAtPress)),
                 create: async (newSlot) => {
                     try {
                         const appointmentPayload = createAppointmentPayload();
@@ -3602,7 +3720,7 @@ const EditableReceptionistBookAppointment = ({
                 },
                 publish: (createdAppointment) => {
                     setBookedAppointment(createdAppointment);
-                    onAppointmentCreated?.(createdAppointment, practiceZone ?? undefined);
+                    onAppointmentCreated?.(createdAppointment, practiceZone ?? undefined, selectedSchedule);
                     if (preparedTasks.length > 0) setSubmissionLabel('Assigning tasks...');
                 },
                 tasks: preparedTasks,
@@ -3666,8 +3784,8 @@ const EditableReceptionistBookAppointment = ({
         }
     };
 
-    const handleUpdateExistingAppointment = async () => {
-        if (!appointment || appointment.status === 'cancelled' || bookedAppointment) {
+    const handleUpdateExistingAppointment = async (completionConfirmed: boolean) => {
+        if (!appointment || appointment.status === 'cancelled' || bookedAppointment || submitting || staleReason) {
             return;
         }
 
@@ -3691,6 +3809,8 @@ const EditableReceptionistBookAppointment = ({
             });
             return;
         }
+        if (!requireVisitSite() || !requireBookableTime()) return;
+        const timeAtPress = sendTimeStandingRef.current;
 
         const appointmentPayload = createAppointmentPayload();
 
@@ -3701,6 +3821,12 @@ const EditableReceptionistBookAppointment = ({
             return;
         }
 
+        const basis = editBasis.current() ?? appointment;
+        if (appointmentPayload.status === 'fulfilled' && basis.status !== 'fulfilled' && !completionConfirmed) {
+            setConfirmingCompletion(true);
+            return;
+        }
+
         setSubmitting(true);
         setSubmissionLabel('Updating...');
         setFailedVisitRecordLine(undefined);
@@ -3708,7 +3834,6 @@ const EditableReceptionistBookAppointment = ({
         setBookingRefusal(null);
 
         const operation = editScope.start();
-        const basis = editBasis.current() ?? appointment;
 
         try {
             const desiredStart = appointmentPayload.start as string;
@@ -3736,7 +3861,7 @@ const EditableReceptionistBookAppointment = ({
                 operation,
                 recovery: () => editScope.start(),
                 deps: {
-                    createHold: (slot, transport) => createSlot(slot, undefined, transport),
+                    createHold: (slot, transport) => createSlot(slot, undefined, admitTimeHold(transport, timeAtPress)),
                     releaseBookingHold,
                     updateAppointment,
                     readStored: (id, transport) => fetchAppointment(id, true, transport),
@@ -3881,7 +4006,7 @@ const EditableReceptionistBookAppointment = ({
         return (
             <div className="ahr-receptionist-book-appointment" data-booking-state="checking">
                 <div className="ahr-receptionist-book-appointment__header">
-                    <p className="ahr-receptionist-book-appointment__title ahr-overlay-title">Book Appointment</p>
+                    <p className="ahr-receptionist-book-appointment__title ahr-overlay-title">Book appointment</p>
                 </div>
                 <div className="ahr-receptionist-book-appointment__body">
                     <CheckingYourBooking control={deskBooking} onDone={() => onBooked?.()} />
@@ -3894,7 +4019,7 @@ const EditableReceptionistBookAppointment = ({
         <div className="ahr-receptionist-book-appointment">
             <div className="ahr-receptionist-book-appointment__header">
                 <p className="ahr-receptionist-book-appointment__title ahr-overlay-title">
-                    {isPlacement ? 'Place Appointment' : isEditMode ? 'Edit Appointment' : 'Book Appointment'}
+                    {isPlacement ? 'Place appointment' : isEditMode ? 'Edit appointment' : 'Book appointment'}
                 </p>
             </div>
 
@@ -3930,13 +4055,13 @@ const EditableReceptionistBookAppointment = ({
                                 className="ak-link"
                                 onClick={() => setRegisterOpen(true)}
                             >
-                                Register New Patient
+                                Register new patient
                             </button>
                         </div>
 
                         {selectedPatient && seededFrom ? (
                             <SelectedPatientSummary
-                                name={formatFhirHumanName(selectedPatient.name, { emptyText: 'Selected Patient' })}
+                                name={formatFhirHumanName(selectedPatient.name, { emptyText: 'Selected patient' })}
                                 secondary={getPatientSecondaryText(selectedPatient)}
                                 fromOpenVisit={seededFrom === 'open-visit'}
                                 canChange
@@ -3945,14 +4070,14 @@ const EditableReceptionistBookAppointment = ({
                         ) : (
                             <>
                                 <label className="ahr-bk-label" htmlFor={patientFieldId}>
-                                    Search Existing Patients
+                                    Search existing patients
                                 </label>
                                 <div className="ahr-receptionist-patient-search">
                                     {/* The chosen patient stays in the field; typing over them searches again. */}
                                     <input
                                         id={patientFieldId}
                                         className="ahr-bk-field"
-                                        placeholder="Search by name or full phone #"
+                                        placeholder="Name, full phone number, or date of birth"
                                         value={selectedPatient ? selectedPatientLine : patientSearch}
                                         autoComplete="new-password"
                                         autoCorrect="off"
@@ -4013,7 +4138,7 @@ const EditableReceptionistBookAppointment = ({
                                                         onClick={() => handleSelectPatient(patient)}
                                                     >
                                                         <span className="ahr-receptionist-patient-search__name">
-                                                            {formatFhirHumanName(patient.name, { emptyText: 'Unnamed Patient' })}
+                                                            {formatFhirHumanName(patient.name, { emptyText: 'Unnamed patient' })}
                                                         </span>
                                                         <span className="ahr-receptionist-patient-search__sub">
                                                             {getPatientSecondaryText(patient)}
@@ -4084,8 +4209,8 @@ const EditableReceptionistBookAppointment = ({
                 )}
 
                 {!initializingEdit && selectedPatient && (
-                    <section className="ak-card ahr-bk-card" aria-label="Appointment Details">
-                        <div className="ahr-bk-card__title">Appointment Details</div>
+                    <section className="ak-card ahr-bk-card" aria-label="Appointment details">
+                        <div className="ahr-bk-card__title">Appointment details</div>
 
                         {/* Booking advances this patient's open inbound referral; it says so rather than asking. */}
                         {selectedPatient && (referralsChecking ? (
@@ -4122,7 +4247,7 @@ const EditableReceptionistBookAppointment = ({
                         <div className="ahr-bk-stack">
                             {isEditMode && selectedPatient && (
                                 <SelectedPatientSummary
-                                    name={formatFhirHumanName(selectedPatient.name, { emptyText: 'Selected Patient' })}
+                                    name={formatFhirHumanName(selectedPatient.name, { emptyText: 'Selected patient' })}
                                     secondary={getPatientSecondaryText(selectedPatient)}
                                     fromOpenVisit={false}
                                     canChange={false}
@@ -4191,7 +4316,7 @@ const EditableReceptionistBookAppointment = ({
                             <div className="ahr-bk-row">
                                 <div>
                                     <label className="ahr-bk-label" htmlFor={typeFieldId}>
-                                        Appointment Type <span className="ahr-bk-req">*</span>
+                                        Appointment type <span className="ahr-bk-req">*</span>
                                     </label>
                                     <Select
                                         value={selectedAppointmentType}
@@ -4211,7 +4336,7 @@ const EditableReceptionistBookAppointment = ({
                                         </SelectTrigger>
                                         <SelectContent className="bg-white text-sm">
                                             <SelectGroup>
-                                                <SelectLabel>Appointment Type</SelectLabel>
+                                                <SelectLabel>Appointment type</SelectLabel>
                                                 {appointmentTypeOptions.map((type) => (
                                                     <SelectItem key={type.code} value={type.code}>
                                                         {type.display}
@@ -4224,7 +4349,7 @@ const EditableReceptionistBookAppointment = ({
 
                                 <div>
                                     <label className="ahr-bk-label" htmlFor={serviceFieldId}>
-                                        Visit Service <span className="ahr-bk-req">*</span>
+                                        Visit service <span className="ahr-bk-req">*</span>
                                     </label>
                                     <Select
                                         value={selectedVisitService}
@@ -4236,7 +4361,7 @@ const EditableReceptionistBookAppointment = ({
                                         </SelectTrigger>
                                         <SelectContent className="bg-white text-sm">
                                             <SelectGroup>
-                                                <SelectLabel>Visit Service</SelectLabel>
+                                                <SelectLabel>Visit service</SelectLabel>
                                                 {visitServiceOptions.map((service) => (
                                                     <SelectItem key={service.id} value={service.id as string}>
                                                         {visitServiceLabels.get(service.id as string) ?? service.name}
@@ -4301,8 +4426,53 @@ const EditableReceptionistBookAppointment = ({
                                 </div>
                             )}
 
+                            {selectedPractitioner && needsVisitSite && (
+                                <div className="space-y-1">
+                                    <label htmlFor={visitSiteFieldId} className="ahr-bk-label">
+                                        Visit location <span className="ahr-bk-req">*</span>
+                                    </label>
+                                    <Select
+                                        value={visitSiteId}
+                                        disabled={!visitSiteOptions.length || submitting || Boolean(bookedAppointment)}
+                                        onValueChange={(value) => {
+                                            setWhereTouched(true);
+                                            setSelectedLocationFilter(value);
+                                            setSelectedDate('');
+                                            setSelectedTime('');
+                                            setSelectedEndTime('');
+                                        }}
+                                    >
+                                        <SelectTrigger id={visitSiteFieldId} className="ahr-bk-field" aria-required="true">
+                                            <SelectValue placeholder="Choose a location" />
+                                        </SelectTrigger>
+                                        <SelectContent className="bg-white text-sm">
+                                            {visitSiteOptions.map((site) => (
+                                                <SelectItem key={site.id} value={site.id} disabled={endedVisitSiteIds.has(site.id)}>
+                                                    {site.name || site.id}{endedVisitSiteIds.has(site.id) && ' · Schedule ended'}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectContent>
+                                    </Select>
+                                    {!visitSiteOptions.length && (
+                                        <p className="ahr-bk-note" role="status">
+                                            {sitesLoading ? 'Loading locations…' : sitesError
+                                                ? 'We could not load the visit locations.'
+                                                : 'No visit location is available for this service and clinician. Choose another service or clinician.'}
+                                        </p>
+                                    )}
+                                    {!visitSiteOptions.length && sitesError && !sitesLoading && (
+                                        <Button type="button" variant="outline" onClick={() => void loadLocations(true)}>Try again</Button>
+                                    )}
+                                    {visitSiteEnded && (
+                                        <p className="ahr-bk-note" role="status">
+                                            {visitSiteEndedMessage}
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+
                             {/* Where, and on a video-capable block this is the modality; only when the block offers more than one. */}
-                            {selectedPractitioner && chosenBlockLocationOptions.length > 1 && (
+                            {selectedPractitioner && !needsVisitSite && chosenBlockLocationOptions.length > 1 && (
                                 <div>
                                     <label
                                         htmlFor="booking-where"
@@ -4399,7 +4569,7 @@ const EditableReceptionistBookAppointment = ({
                                     onValueChange={handleScheduleChange}
                                     disabled={!serviceGateSatisfied || Boolean(bookedAppointment)}
                                 >
-                                    <SelectTrigger id={practitionerFieldId} className="ahr-bk-field">
+                                    <SelectTrigger id={practitionerFieldId} className="ahr-bk-field" aria-describedby={videoGuidance ? videoGuidanceId : undefined}>
                                         <SelectValue
                                             placeholder={serviceGateSatisfied
                                                 ? everyPractitionerRefused
@@ -4410,7 +4580,7 @@ const EditableReceptionistBookAppointment = ({
                                     </SelectTrigger>
                                     <SelectContent className="bg-white text-sm text-start w-full">
                                         <SelectGroup>
-                                            <SelectLabel>Available Practitioners</SelectLabel>
+                                            <SelectLabel>Available practitioners</SelectLabel>
                                             {practitionerPickerSchedules.length > 0 ? (
                                                 practitionerPickerSchedules.map((schedule) => {
                                                     const refusal = scheduleVideoRefusals.get(schedule.id as string);
@@ -4442,6 +4612,7 @@ const EditableReceptionistBookAppointment = ({
                                         </SelectGroup>
                                     </SelectContent>
                                 </Select>
+                                {videoGuidance && <p id={videoGuidanceId} className="ahr-bk-note">{videoGuidance}</p>}
                                 {/* The remedy sits outside the closed list, and only when one change would open it. */}
                                 {filteredSchedules.length === 0 && deskRemedy && (
                                     <p className="ahr-bk-note">{deskRemedy}</p>
@@ -4451,7 +4622,7 @@ const EditableReceptionistBookAppointment = ({
                             {isEditMode && (
                                 <div>
                                     <label className="ahr-bk-label" htmlFor={statusFieldId}>
-                                        Appointment Status <span className="ahr-bk-req">*</span>
+                                        Appointment status <span className="ahr-bk-req">*</span>
                                     </label>
                                     <Select
                                         value={selectedStatus}
@@ -4464,7 +4635,7 @@ const EditableReceptionistBookAppointment = ({
                                         </SelectTrigger>
                                         <SelectContent className="bg-white text-sm">
                                             <SelectGroup>
-                                                <SelectLabel>Appointment Status</SelectLabel>
+                                                <SelectLabel>Appointment status</SelectLabel>
                                                 {requestIsPending && (
                                                     <SelectItem value="pending">Requested — not confirmed yet</SelectItem>
                                                 )}
@@ -4507,8 +4678,8 @@ const EditableReceptionistBookAppointment = ({
                 )}
 
                 {!initializingEdit && selectedPatient && (
-                    <section className="ak-card ahr-bk-card" aria-label="Date & Time">
-                        <div className="ahr-bk-card__title">Date &amp; Time</div>
+                    <section className="ak-card ahr-bk-card" aria-label="Date & time">
+                        <div className="ahr-bk-card__title">Date &amp; time</div>
 
                         <div className="ahr-bk-stack">
                             <div className="ahr-bk-row">
@@ -4531,7 +4702,7 @@ const EditableReceptionistBookAppointment = ({
                                         </SelectTrigger>
                                         <SelectContent className="bg-white text-sm">
                                             <SelectGroup>
-                                                <SelectLabel>Appointment Month</SelectLabel>
+                                                <SelectLabel>Appointment month</SelectLabel>
                                                 {monthOptions.map((month) => (
                                                     <SelectItem key={month.value} value={month.value}>
                                                         {month.label}
@@ -4567,7 +4738,7 @@ const EditableReceptionistBookAppointment = ({
                                         </SelectTrigger>
                                         <SelectContent className="bg-white text-sm">
                                             <SelectGroup>
-                                                <SelectLabel>Appointment Date</SelectLabel>
+                                                <SelectLabel>Appointment date</SelectLabel>
                                                 {dateOptions.map((date) => {
                                                     // A date the practitioner cannot start on stays listed, greyed, saying which reason.
                                                     const bookable = bookableDates.bookable.has(date.value);
@@ -4630,7 +4801,7 @@ const EditableReceptionistBookAppointment = ({
                             <div className="ahr-bk-row">
                                 <div>
                                     <label className="ahr-bk-label" htmlFor={durationFieldId}>
-                                        Appointment Duration
+                                        Appointment duration
                                     </label>
                                     <SelectControl
                                         id={durationFieldId}
@@ -4651,19 +4822,21 @@ const EditableReceptionistBookAppointment = ({
                                                       },
                                                   ]),
                                         ]}
-                                        onChange={(value) =>
-                                            setSelectedDurationMinutes(parseInt(value, 10) || 0)
-                                        }
+                                        onChange={(value) => {
+                                            const minutes = parseInt(value, 10) || 0;
+                                            setSelectedDurationMinutes(minutes);
+                                            if (selectedTime) setSelectedEndTime(getEndTime(selectedTime, minutes));
+                                        }}
                                     />
                                 </div>
                                 <div>
                                     <label className="ahr-bk-label" htmlFor={timeFieldId}>
-                                        Available Time <span className="ahr-bk-req">*</span>
+                                        Available time <span className="ahr-bk-req">*</span>
                                     </label>
                                     <Select
-                                        value={selectedTime}
+                                        value={pickedTimeUnavailable ? '' : selectedTime}
                                         onValueChange={handleTimeChange}
-                                        disabled={!selectedDate || loadingSlots || slotsFailed || availableTimeOptions.length === 0 || Boolean(bookedAppointment)}
+                                        disabled={!selectedDate || siteMissing || visitSiteEnded || loadingSlots || slotsFailed || availableTimeOptions.length === 0 || Boolean(bookedAppointment)}
                                     >
                                         <SelectTrigger id={timeFieldId} className="ahr-bk-field">
                                             <SelectValue
@@ -4678,16 +4851,16 @@ const EditableReceptionistBookAppointment = ({
                                                                 : 'Select an available time'}
                                             />
                                         </SelectTrigger>
-                                        <SelectContent className="bg-white text-sm">
+                                        <SelectContent className="ahr-bk-time-options bg-white text-sm">
                                             <SelectGroup>
-                                                <SelectLabel>Available Times</SelectLabel>
+                                                <SelectLabel>Available times</SelectLabel>
                                                 {availableTimeOptions.map((time) => (
                                                     <SelectItem key={time.value} value={time.value}>
                                                         {time.label}
                                                     </SelectItem>
                                                 ))}
                                                 {/* A time already booked stays showable while it is being edited. */}
-                                                {selectedTime && !availableTimeOptions.some((time) => time.value === selectedTime) && (
+                                                {keepsOwnTime && pickStanding === 'retire-pick' && (
                                                     <SelectItem value={selectedTime}>
                                                         {formatTimeForDisplay(selectedTime, practiceZoneNotice)}
                                                     </SelectItem>
@@ -4697,6 +4870,12 @@ const EditableReceptionistBookAppointment = ({
                                     </Select>
                                 </div>
                             </div>
+
+                            {pickedTimeUnavailable && (
+                                <p className="ahr-bk-note" role="status">
+                                    That time is no longer available. Choose another time.
+                                </p>
+                            )}
 
                             {selectedDate && slotsFailed && (
                                 <div className="ak-notice ak-notice--error ahr-bk-notice--failed" role="alert" data-testid="booking-times-failed">
@@ -4721,14 +4900,14 @@ const EditableReceptionistBookAppointment = ({
                 )}
 
                 {canShowPrepItems && (
-                    <section className="ak-card ahr-bk-card" aria-label={isEditMode ? 'Patient Tasks' : 'Optional Patient Tasks'}>
+                    <section className="ak-card ahr-bk-card" aria-label={prepItemsTitle}>
                             <div className="ahr-bk-card__title">
-                                {isEditMode ? 'Patient Tasks' : 'Optional Patient Tasks'}
+                                {prepItemsTitle}
 
                                 {!bookedAppointment && (
                                     <div className="ahr-bk-task-action">
                                         <SelectControl
-                                            label="Assign a Task"
+                                            label="Assign a task"
                                             hideLabelFromVision
                                             value={taskAssignmentAction}
                                             options={BOOKING_TASK_CHOICES}
@@ -4900,8 +5079,8 @@ const EditableReceptionistBookAppointment = ({
                                         isOpen
                                         patient={selectedPatient}
                                         presentation="inline"
-                                        submitLabel="Save Task"
-                                        formTitle="Edit Questionnaire Task"
+                                        submitLabel="Save task"
+                                        formTitle="Edit questionnaire task"
                                         formDescription="Select the questionnaire this open task should use."
                                         initialQuestionnaireId={editingQuestionnaireId}
                                         initialPriority={editingExistingTask.priority}
@@ -4923,8 +5102,8 @@ const EditableReceptionistBookAppointment = ({
                                         isOpen
                                         patient={selectedPatient}
                                         presentation="inline"
-                                        submitLabel="Save Task"
-                                        formTitle="Edit Custom Task"
+                                        submitLabel="Save task"
+                                        formTitle="Edit custom task"
                                         formDescription="Update the instructions or due setting for this open task."
                                         allowThisAppointment
                                         currentAppointment={appointment}
@@ -4944,7 +5123,7 @@ const EditableReceptionistBookAppointment = ({
                                     isOpen
                                     patient={selectedPatient}
                                     presentation="inline"
-                                    submitLabel="Add Questionnaire"
+                                    submitLabel="Add questionnaire"
                                     excludedQuestionnaireIds={excludedQuestionnaireIds}
                                     onPrepared={handlePrepareQuestionnaire}
                                     onClose={() => setActivePrepForm(null)}
@@ -4956,7 +5135,8 @@ const EditableReceptionistBookAppointment = ({
                                     isOpen
                                     patient={selectedPatient}
                                     presentation="inline"
-                                    submitLabel="Add Custom Task"
+                                    submitLabel="Add custom task"
+                                    formTitle="Custom task"
                                     allowThisAppointment
                                     currentAppointment={createAppointmentPayload()}
                                     appointmentClock={appointmentClock}
@@ -4994,7 +5174,7 @@ const EditableReceptionistBookAppointment = ({
                                                     )}
                                                     <div className="min-w-0">
                                                         <div className="text-xs font-medium text-muted-foreground">
-                                                            {isQuestionnaire ? 'Questionnaire' : 'Custom Task'}
+                                                            {isQuestionnaire ? 'Questionnaire' : 'Custom task'}
                                                         </div>
                                                         <div className="break-words text-sm font-medium">
                                                             {title}
@@ -5013,7 +5193,7 @@ const EditableReceptionistBookAppointment = ({
                                                         className="rounded cursor-pointer shrink-0"
                                                         onClick={() => removePreparedTask(preparedTask.id)}
                                                         disabled={submitting}
-                                                        aria-label={`Remove ${isQuestionnaire ? 'questionnaire' : 'Custom Task'}`}
+                                                        aria-label={`Remove ${isQuestionnaire ? 'questionnaire' : 'custom task'}`}
                                                     >
                                                         <X className="h-4 w-4" />
                                                     </Button>
@@ -5068,7 +5248,7 @@ const EditableReceptionistBookAppointment = ({
                                         disabled={submitting}
                                         onClick={handleRetryTaskAssignments}
                                     >
-                                        {submitting ? submissionLabel : 'Retry Task Assignments'}
+                                        {submitting ? submissionLabel : 'Retry task assignments'}
                                     </Button>
                                 )}
                             </div>
@@ -5161,8 +5341,10 @@ const EditableReceptionistBookAppointment = ({
                                         // authorizationSatisfied NO LONGER MEANS ALL THREE ARE AGREED: like the server's mayBook, a decline, withdrawal or unreadable status refuses.
                                         !selectedPatient ||
                                         !authorizationSatisfied ||
+                                        siteMissing ||
+                                        visitSiteEnded ||
                                         (canShowDateAndTime && !practiceZone) ||
-                                        !selectedTime ||
+                                        !timeCanBeSaved ||
                                         visitReasonMissing(isEditMode, reasonForVisit) ||
                                         submitting ||
                                         loadingSlots ||
@@ -5174,13 +5356,13 @@ const EditableReceptionistBookAppointment = ({
                                         // Nothing more is saved from an opening refused, unconfirmed or changed elsewhere.
                                         Boolean(staleReason)
                                     }
-                                    onClick={isEditMode ? handleUpdateExistingAppointment : handleBookAppointment}
+                                    onClick={isEditMode ? () => void handleUpdateExistingAppointment(false) : handleBookAppointment}
                                 >
                                     {submitting
                                         ? submissionLabel
                                         : isPlacement
-                                            ? 'Place Appointment'
-                                            : isEditMode ? 'Save Changes' : 'Book'}
+                                            ? 'Place appointment'
+                                            : isEditMode ? 'Save changes' : 'Book'}
                                 </Button>
                             </div>
                         </>
@@ -5197,6 +5379,36 @@ const EditableReceptionistBookAppointment = ({
                 }}
             />
 
+
+            <AlertDialog
+                open={confirmingCompletion && !staleReason}
+                onOpenChange={(open) => {
+                    if (open) return;
+                    setConfirmingCompletion(false);
+                    const saved = editBasis.current() ?? appointment;
+                    if (saved) setSelectedStatus(getReceptionistAppointmentStatus(saved));
+                }}
+            >
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Mark this visit completed?</AlertDialogTitle>
+                        <AlertDialogDescription>Confirm that this visit took place.</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel className="btn btn-blue-ghost">Keep current status</AlertDialogCancel>
+                        <AlertDialogAction
+                            className="btn btn-blue"
+                            onClick={(event) => {
+                                event.preventDefault();
+                                setConfirmingCompletion(false);
+                                void handleUpdateExistingAppointment(true);
+                            }}
+                        >
+                            Mark completed
+                        </AlertDialogAction>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
 
             <AlertDialog
                 open={Boolean(taskPendingDeletion)}
@@ -5229,7 +5441,7 @@ const EditableReceptionistBookAppointment = ({
                         >
                             {taskMutationId === taskPendingDeletion?.id
                                 ? 'Deleting…'
-                                : 'Delete Task'}
+                                : 'Delete task'}
                         </AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>

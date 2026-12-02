@@ -146,6 +146,7 @@ export type InvoiceEditorProps = {
 // result list (like the patient picker, which shows one search page) is all a picker needs. Applies to
 // all three item pickers (Service / Fee / Inventory).
 const PICKER_SEARCH_PAGE_SIZE = 25;
+const MIN_PICKER_SEARCH_LENGTH = 2;
 
 const patientIdFromReference = (reference?: string): string | undefined => {
     const [type, id] = reference?.split('/') ?? [];
@@ -421,7 +422,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
             return;
         }
         const trimmed = patientQuery.trim();
-        if (trimmed.length < 2) {
+        if (trimmed.length < MIN_PICKER_SEARCH_LENGTH) {
             setPatientResults([]);
             return;
         }
@@ -457,7 +458,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
     useEffect(() => {
         const trimmed = serviceQuery.trim();
         setServiceAnsweredQuery(undefined);
-        if (trimmed.length < 2) {
+        if (trimmed.length < MIN_PICKER_SEARCH_LENGTH) {
             setServiceResults([]);
             return;
         }
@@ -497,7 +498,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
     // `& { id: string }` for buildFeeLine) in case a not-yet-backfilled item slips the category query.
     useEffect(() => {
         const trimmed = feeQuery.trim();
-        if (trimmed.length < 2) {
+        if (trimmed.length < MIN_PICKER_SEARCH_LENGTH) {
             setFeeResults([]);
             return;
         }
@@ -535,7 +536,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
     // isInventoryCid as the defensive filter / type narrowing for buildInventoryLine.
     useEffect(() => {
         const trimmed = inventoryQuery.trim();
-        if (trimmed.length < 2) {
+        if (trimmed.length < MIN_PICKER_SEARCH_LENGTH) {
             setInventoryResults([]);
             return;
         }
@@ -1025,6 +1026,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
                             options={patientSearchOptions}
                             placeholder="Search patients by name or date of birth…"
                             ariaLabel="Search patients"
+                            minSearchLength={MIN_PICKER_SEARCH_LENGTH}
                             noResultsText={pickerEmptyText(patientSearching, patientFailure, 'No matching patients found.')}
                             onValueChange={setPatientQuery}
                             onSelect={(option) => {
@@ -1135,6 +1137,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
                                         options={serviceSearchOptions}
                                         placeholder="Search services…"
                                         ariaLabel="Search services"
+                                        minSearchLength={MIN_PICKER_SEARCH_LENGTH}
                                         noResultsText={pickerEmptyText(serviceSearching, serviceFailure, 'No matching services found.')}
                                         noResultsAction={!invoice && !serviceSearching && !serviceFailure
                                             && serviceAnsweredQuery === serviceQuery.trim() && (
@@ -1161,6 +1164,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
                                         options={feeSearchOptions}
                                         placeholder="Search fees…"
                                         ariaLabel="Search fees"
+                                        minSearchLength={MIN_PICKER_SEARCH_LENGTH}
                                         noResultsText={pickerEmptyText(feeSearching, feeFailure, 'No matching fees found.')}
                                         onValueChange={setFeeQuery}
                                         onSelect={(option) => addFeeLine(option.value)}
@@ -1173,6 +1177,7 @@ const InvoiceEditor = ({ open, onOpenChange, patientId, invoice, finishedVisit, 
                                         options={inventorySearchOptions}
                                         placeholder="Search inventory…"
                                         ariaLabel="Search inventory"
+                                        minSearchLength={MIN_PICKER_SEARCH_LENGTH}
                                         noResultsText={pickerEmptyText(inventorySearching, inventoryFailure, 'No matching items found.')}
                                         onValueChange={setInventoryQuery}
                                         onSelect={(option) => addInventoryLine(option.value)}

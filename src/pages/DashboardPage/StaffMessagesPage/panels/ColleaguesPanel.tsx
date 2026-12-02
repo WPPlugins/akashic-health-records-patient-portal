@@ -655,8 +655,11 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
                         <DeskDirectoryRow
                             key={item.practitioner.id}
                             avatar={<InboxAvatar label={name} imageUrl={scannedPhotoSrc(photo)} />}
-                            name={<><PresenceDot reference={`Practitioner/${item.practitioner.id}`} />{name}</>}
-                            sub={getOtherPractitionerRoleLabel(item.practitioner)}
+                            name={name}
+                            sub={<>
+                                {getOtherPractitionerRoleLabel(item.practitioner)}
+                                <PresenceDot reference={`Practitioner/${item.practitioner.id}`} showLabel className="ml-2 align-middle" />
+                            </>}
                             onOpen={() => void handleStaffClick(item.practitioner)}
                             flat={!standalone}
                             messageLabel={standalone ? name : undefined}
@@ -828,8 +831,11 @@ export const ColleaguesPanel: React.FC<ColleaguesPanelProps> = ({ initialOpenReq
                         <DeskDirectoryRow
                             key={item.practitioner.id}
                             avatar={<InboxAvatar label={name} imageUrl={scannedPhotoSrc(photo)} />}
-                            name={<><PresenceDot reference={`Practitioner/${item.practitioner.id}`} />{name}</>}
-                            sub={getOtherPractitionerRoleLabel(item.practitioner)}
+                            name={name}
+                            sub={<>
+                                {getOtherPractitionerRoleLabel(item.practitioner)}
+                                <PresenceDot reference={`Practitioner/${item.practitioner.id}`} showLabel className="ml-2 align-middle" />
+                            </>}
                             onOpen={() => void handleStaffClick(item.practitioner)}
                         />
                     );

@@ -1,10 +1,11 @@
 import { useEncounterNotesContext } from './EncounterNotesContext';
+import { hasSavedVisitNote, useSavedVisitNote } from './useSavedVisitNote';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isRecordChanged } from '../../../utils/recordChanged';
 import { ENDED_ENCOUNTER_STATUSES, moveEncounter, OPEN_ENCOUNTER_STATUSES, VISIT_CHANGED_MESSAGE, type EncounterChange } from '../../../utils/encounterChange';
 import { useNavigate } from 'react-router-dom';
-import type { Encounter, Organization } from 'fhir/r4';
-import { SETTLEMENT_PENDING_MESSAGE, useEncounterServiceContext } from '../../../services/EncounterService';
+import type { ClinicalImpression, Encounter, Organization } from 'fhir/r4';
+import { FINISH_VISIT_AFTER_NOTE_MESSAGE, SETTLEMENT_PENDING_MESSAGE, useEncounterServiceContext, type FinishSavedVisitAnswer } from '../../../services/EncounterService';
 import { toast } from 'sonner';
 import { useAuthServiceContext } from '../../../services/AuthService';
 import { formatFhirHumanName } from '../../../utils/fhirHumanName';
@@ -93,7 +94,7 @@ interface EncounterActionsOptions {
 export const useEncounterActions = ({ onChanged, onEnter, onPrepareNotice, view }: EncounterActionsOptions) => {
   const navigate = useNavigate();
   const notes = useEncounterNotesContext();
-  const { createEncounter, prepareVisit, changeEncounter, fetchEncounters, readVisitStartScope } = useEncounterServiceContext();
+  const { createEncounter, prepareVisit, changeEncounter, finishSavedVisit, fetchEncounters, readVisitStartScope } = useEncounterServiceContext();
   const { currentUser, wpOrganization } = useAuthServiceContext();
   // / Slice A - used only to EXPLAIN a start failure, never to pre-gate the click. The server
   // is the authority on whether the write is allowed; this is presentation.
@@ -428,14 +429,16 @@ export const useEncounterActions = ({ onChanged, onEnter, onPrepareNotice, view 
 
   // A status-only decision, made on the visit as stored rather than the row's copy (see EncounterChange).
   // A Finish asks to hear when its appointment is left to the server; only its own operation may say so.
-  const decideAs = useCallback(async (operation: SaveOperation, item: QueueItem, change: EncounterChange, finishing = false) => {
+  const decideAs = useCallback(async (operation: SaveOperation, item: QueueItem, change: EncounterChange, finishing = false,
+    combined?: FinishSavedVisitAnswer) => {
     const id = item.encounter?.id;
     if (!id || !operation.belongs()) return;
     setBusyKey(item.key);
-    let writtenEncounter: Encounter | undefined;
-    let settlementPending = false;
+    let writtenEncounter = combined?.encounter;
+    let settlementPending = combined?.settlementPending ?? false;
     try {
-      writtenEncounter = await operation.step(() => changeEncounter(id, change, {
+      if (combined && !writtenEncounter) window.alert(FINISH_VISIT_AFTER_NOTE_MESSAGE);
+      if (!combined) writtenEncounter = await operation.step(() => changeEncounter(id, change, {
         transport: operation.transport,
         ...(finishing ? { onSettlementPending: () => { settlementPending = true; } } : {}),
       }), true);
@@ -529,10 +532,18 @@ export const useEncounterActions = ({ onChanged, onEnter, onPrepareNotice, view 
         }
       }
     }
-    if (!admission.holds() || !item.encounter?.id) return;
+    const encounterId = item.encounter?.id;
+    if (!admission.holds() || !encounterId) return;
+    let combined: FinishSavedVisitAnswer | undefined;
+    const completeWithVisit = finishSavedVisit && (async (note: ClinicalImpression, version: string) => {
+      combined = await finishSavedVisit(item.patientId, encounterId, note, version, operation.transport);
+      return combined.note;
+    });
     try {
-      await operation.step(() => notes.ensureLoaded({ resourceType: 'Patient', id: item.patientId }, item.encounter!.id as string));
-      await operation.step(() => notes.commit(item.patientId, item.encounter!.id as string, operation.transport, true), true);
+      await operation.step(() => notes.ensureLoaded({ resourceType: 'Patient', id: item.patientId }, encounterId));
+      await operation.step(() => completeWithVisit
+        ? notes.commit(item.patientId, encounterId, operation.transport, true, completeWithVisit)
+        : notes.commit(item.patientId, encounterId, operation.transport, true), true);
     } catch (error) {
       if (isSaveRetired(error) || !operation.belongs()) return;
       window.alert('The note could not be finished. Open documentation to check it, then finish the visit.');
@@ -542,8 +553,8 @@ export const useEncounterActions = ({ onChanged, onEnter, onPrepareNotice, view 
     await decideAs(operation, item, moveEncounter(
       OPEN_ENCOUNTER_STATUSES, 'finished',
       (current) => ({ period: { ...current.period, end: new Date().toISOString() } }),
-    ), true);
-  }, [video, decideAs, notes]);
+    ), true, combined);
+  }, [video, decideAs, finishSavedVisit, notes]);
   // Held from before the call ends to after the visit is written; a recording anywhere for this visit refuses it.
   const endAndFinish = useCallback(async (item: QueueItem) => {
     const admission = admitFinish(recordingTarget(item.patientId, item.encounter?.id), () => mountedRef.current);
@@ -570,14 +581,22 @@ export const useEncounterActions = ({ onChanged, onEnter, onPrepareNotice, view 
     if (unsettled) { window.alert(finishBlockedMessage(unsettled)); return; }
     setConfirmingFinish(item);
   }, []);
+  const confirmedEncounterId = confirmingFinish?.encounter?.id;
+  const liveCall = Boolean(confirmedEncounterId && video && video.call.phase !== 'idle'
+    && video.call.context === encounterContext(confirmedEncounterId));
+  const hasSavedNote = useSavedVisitNote(notes, liveCall ? confirmingFinish?.patientId : undefined, confirmedEncounterId);
   const liveFinish = {
     open: !!confirmingFinish,
     patientName: confirmingFinish && (confirmingFinish.patientName || confirmingFinish.encounter?.subject?.display),
-    liveCall: !!(video && confirmingFinish?.encounter?.id && video.call.phase !== 'idle'
-      && video.call.context === encounterContext(confirmingFinish.encounter.id)),
+    liveCall,
+    hasSavedNote,
     finishing: endingCall,
     onOpenChange: (open: boolean) => { if (!open && !endingCall) setConfirmingFinish(undefined); },
-    onConfirm: () => { if (confirmingFinish) void endAndFinish(confirmingFinish); },
+    onConfirm: () => {
+      if (confirmingFinish && (!liveCall || hasSavedVisitNote(notes, confirmingFinish.patientId, confirmedEncounterId))) {
+        void endAndFinish(confirmingFinish);
+      }
+    },
   };
   // Records the room and keeps the visit's status: rooming is not readiness, Mark ready is.
   const roomPatient = useCallback((item: QueueItem, room: { id: string; name?: string }) =>

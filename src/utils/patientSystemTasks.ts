@@ -83,7 +83,7 @@ export const buildPatientSystemTasks = ({
     // would never have been seen. It lives on the profile task's TITLE instead - see `profileTitle`.
     // Do not add patient-facing wording here expecting it to appear.
     { id: "birthDate", label: "Birth date", completed: Boolean(patient?.birthDate) },
-    { id: "gender", label: "Gender", completed: Boolean(patient?.gender) },
+    { id: "gender", label: "Sex", completed: Boolean(patient?.gender) },
     {
       id: "telecom",
       label: "Contact information",
@@ -97,7 +97,7 @@ export const buildPatientSystemTasks = ({
   const profileCompleted = profileCurrent === profileTotal;
   // The title is all the band and the list show, so it names what is still missing.
   const PROFILE_GAP_WORDS: Record<string, string> = {
-    name: "name", birthDate: "date of birth", gender: "gender", telecom: "contact details", address: "address",
+    name: "name", birthDate: "date of birth", gender: "sex", telecom: "contact details", address: "address",
   };
   const profileGaps = profileChecklistItems.filter((item) => !item.completed).map((item) => PROFILE_GAP_WORDS[item.id] ?? item.label);
   const profileGapList = profileGaps.length > 1

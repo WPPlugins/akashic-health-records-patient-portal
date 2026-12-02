@@ -47,6 +47,8 @@ export type FrontDeskClaimStripProps = {
   vocabulary?: ClaimVocabulary;
   /** The patient wrote last, so a claim of your own reads "Awaiting your reply" beside it, as the deck draws. */
   awaitingReply?: boolean;
+  /** The latest saved message is the practice's reply. */
+  replyRecorded?: boolean;
 };
 
 export const FrontDeskClaimStrip = ({
@@ -59,6 +61,7 @@ export const FrontDeskClaimStrip = ({
   onReplyAnyway,
   vocabulary = CONVERSATION_CLAIM_VOCABULARY,
   awaitingReply = false,
+  replyRecorded = false,
 }: FrontDeskClaimStripProps) => {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
@@ -165,7 +168,7 @@ export const FrontDeskClaimStrip = ({
         <>
           {/* ⭐ Unclaimed is the NORMAL resting state of a pool conversation, not an error state —
               "nobody is set" is what a pool IS, and it is why nothing rots when a receptionist leaves. */}
-          <span className="ahr-claim-strip__label text-secondary">{vocabulary.unclaimed}</span>
+          <span className="ahr-claim-strip__label text-secondary">{replyRecorded ? 'Replied' : vocabulary.unclaimed}</span>
           <button
             type="button"
             className="btn btn-blue"

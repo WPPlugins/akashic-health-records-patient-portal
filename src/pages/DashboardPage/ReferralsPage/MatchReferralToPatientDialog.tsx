@@ -1,3 +1,4 @@
+import { minimumSearchHint } from '../../../utils/searchQuery';
 import { useState } from "react";
 import type { Patient } from "fhir/r4";
 import { AlertCircle, Loader2, Search } from "lucide-react";
@@ -46,6 +47,8 @@ import "./referralDialog.css";
  * link and every identity rule already live, and **which registration surface is the product is an open
  * ruling of its own**. This points at that flow rather than growing a second one beside it.
  */
+
+const MIN_PATIENT_SEARCH_LENGTH = 2;
 
 export type MatchReferralToPatientDialogProps = {
   open: boolean;
@@ -112,7 +115,7 @@ export const MatchReferralToPatientDialog = ({
 
   const runSearch = async (asked: string = term) => {
     const trimmed = asked.trim();
-    if (!referral || trimmed.length < 2) {
+    if (!referral || trimmed.length < MIN_PATIENT_SEARCH_LENGTH) {
       setResults(null);
       return;
     }
@@ -216,7 +219,10 @@ export const MatchReferralToPatientDialog = ({
             </button>
           </div>
 
-          {results && results.length === 0 && (
+          {term && term.trim().length < MIN_PATIENT_SEARCH_LENGTH && (
+            <p className="ak-field-help" role="status">{minimumSearchHint(MIN_PATIENT_SEARCH_LENGTH)}</p>
+          )}
+          {term.trim().length >= MIN_PATIENT_SEARCH_LENGTH && results && results.length === 0 && (
             <p className="ak-field-help">No matching patients.</p>
           )}
 

@@ -17,6 +17,26 @@ type LocationTimeZoneFieldProps = {
   onRetry: () => void;
 };
 
+const US_ZONES = [
+  ["America/New_York", "Eastern Time (New York)"],
+  ["America/Chicago", "Central Time (Chicago)"],
+  ["America/Denver", "Mountain Time (Denver)"],
+  ["America/Phoenix", "Arizona Time (Phoenix)"],
+  ["America/Los_Angeles", "Pacific Time (Los Angeles)"],
+  ["America/Anchorage", "Alaska Time (Anchorage)"],
+  ["Pacific/Honolulu", "Hawaii Time (Honolulu)"],
+] as const;
+const US_ZONE_LABELS = new Map<string, string>(US_ZONES);
+const usZones = US_ZONES.map(([zone]) => zone);
+
+const zoneLabel = (zone: string, label?: string) => {
+  const familiar = US_ZONE_LABELS.get(zone);
+  if (familiar) return familiar;
+  if (label && label !== zone) return label;
+  const [region, ...place] = zone.split("/");
+  return place.length ? `${place.reverse().join(", ").replace(/_/g, " ")} (${region.replace(/_/g, " ")})` : zone;
+};
+
 const NOTICE: Partial<Record<ZoneCheck["state"], string>> = {
   ambiguous: "This address could be in more than one time zone. Choose the right one.",
   unverified: "We could not match this address, so its time zone was not looked up. Choose it below.",
@@ -38,9 +58,11 @@ const LocationTimeZoneField = ({
 }: LocationTimeZoneFieldProps) => {
   const labelOf = (zone: string) => {
     const label = options.find((o) => o.value === zone)?.label;
-    return label && label !== zone ? label : timeZoneDisplayName(zone);
+    return US_ZONE_LABELS.get(zone) ?? (label && label !== zone ? label : timeZoneDisplayName(zone));
   };
   const notice = NOTICE[check.state];
+  const preferred = [...new Set([...candidatesOf(check), ...usZones])];
+  const preferredCount = options.filter((option) => preferred.includes(option.value)).length;
 
   return (
     <div className="space-y-2">
@@ -81,15 +103,17 @@ const LocationTimeZoneField = ({
           id={id}
           label="Time zone"
           hideLabelFromVision
-          options={orderZoneOptions(options, candidatesOf(check))}
+          options={orderZoneOptions(options, preferred).map(({ value, label }) => ({ value, label: zoneLabel(value, label) }))}
+          unfilteredOptionLimit={preferredCount || undefined}
+          help={preferredCount > 0 && preferredCount < options.length ? "Type a city or region to find more time zones." : undefined}
           value={check.state === "corrected" ? check.timeZone : null}
           onChange={(zone) => zone && onCorrect(zone)}
           placeholder="Start typing a city or region"
           disabled={disabled}
         />
       )}
-      <div className="ak-field-help">{help}</div>
       {error && <FieldError>{error}</FieldError>}
+      <div className="ak-field-help">{help}</div>
     </div>
   );
 };

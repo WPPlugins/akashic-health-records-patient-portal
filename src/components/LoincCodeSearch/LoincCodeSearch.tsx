@@ -1,3 +1,4 @@
+import { minimumSearchHint } from '../../utils/searchQuery';
 import { useState, useEffect, useRef } from "react";
 import { IValueSet, useValueSetServiceContext } from "../../services";
 import { Input } from "../ui/input.tsx";
@@ -22,6 +23,7 @@ const LoincCodeSearch = ({
   // Its own state, never folded into an empty result list. See the note on the render below.
   const [unavailable, setUnavailable] = useState(false);
   const searchIdRef = useRef(0);
+  const canSearch = query.trim().length >= MIN_SEARCH_CHARS;
 
   useEffect(() => {
     if (query.trim().length < MIN_SEARCH_CHARS) {
@@ -41,7 +43,10 @@ const LoincCodeSearch = ({
         setSearching(false);
       }
     }, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      searchIdRef.current += 1;
+    };
   }, [query, searchLoincCodesWithStatus]);
 
   const pick = (coding: IValueSet) => {
@@ -61,7 +66,10 @@ const LoincCodeSearch = ({
         placeholder={placeholder}
         onChange={(e) => setQuery(e.target.value)}
       />
-      {searching && (
+      {!disabled && query && !canSearch && (
+        <p className="text-sm text-muted-foreground" role="status">{minimumSearchHint(MIN_SEARCH_CHARS)}</p>
+      )}
+      {canSearch && searching && (
         <div className="text-sm text-muted-foreground">Searching…</div>
       )}
       {/* A LOOKUP THAT FAILED IS NOT A CODE THAT DOES NOT EXIST, and this screen used to say the
@@ -74,7 +82,7 @@ const LoincCodeSearch = ({
           the test itself is not one this system knows about.
 
           The two messages are therefore separate states, and the failure says what to do next. */}
-      {!searching && unavailable && (
+      {canSearch && !searching && unavailable && (
         <div className="text-sm text-secondary">
           The test list could not be reached, so we cannot say whether "{query.trim()}" is in it.
           Try again, or type the test name.
@@ -82,13 +90,13 @@ const LoincCodeSearch = ({
       )}
       {!searching &&
         !unavailable &&
-        query.trim().length >= MIN_SEARCH_CHARS &&
+        canSearch &&
         results.length === 0 && (
           <div className="text-sm text-muted-foreground">
             No tests found for "{query.trim()}".
           </div>
         )}
-      {!searching && results.length > 0 && (
+      {canSearch && !searching && results.length > 0 && (
         <ul className="max-h-48 overflow-y-auto rounded-md border bg-white">
           {results.map((result) => (
             <li key={result.code}>

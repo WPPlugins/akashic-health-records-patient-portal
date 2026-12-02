@@ -357,12 +357,11 @@ const AddLocationForm = ({
       ? "Still looking up the time zone."
       : timeZone.check.state === "unchecked"
         ? "Complete the address to look up its time zone."
-        : "Choose the time zone.";
+        : "Choose a time zone.";
 
-  // A zone message is written for the lookup state at save time; once that state moves on it is stale.
   useEffect(() => {
-    setErrors(({ timezone: _stale, ...rest }) => rest);
-  }, [timeZone.check.state]);
+    if (timeZone.zone) setErrors(({ timezone: _resolved, ...rest }) => rest);
+  }, [timeZone.zone]);
 
   // Finishes the interrupted attempt: the saved site gets its zone if it has none, then becomes
   // the primary location.
@@ -561,7 +560,7 @@ const AddLocationForm = ({
           check={timeZone.check}
           options={timezoneOptions}
           help={timezoneHelp}
-          error={errors.timezone}
+          error={errors.timezone && !timeZone.zone ? zoneError() : undefined}
           disabled={locked}
           onCorrect={(zone) => {
             timeZone.correct(zone);

@@ -1,5 +1,5 @@
-import type { Condition, DiagnosticReport, Encounter, EpisodeOfCare, MedicationRequest, Observation, Reference } from "fhir/r4";
-import { visitWhen, type AppointmentStartOf } from './visitWhen';
+import type { Appointment, Condition, DiagnosticReport, Encounter, EpisodeOfCare, MedicationRequest, Observation, Reference } from "fhir/r4";
+import { appointmentStartOf, visitWhen, type AppointmentStartOf } from './visitWhen';
 import { observationBodySite, withObservationSite } from './observationBodySite';
 import { conditionKindWords } from "./conditionKind";
 import { isDateNotGiven } from "./placeholderDate";
@@ -54,6 +54,9 @@ export interface RecordEvent {
  * something from one that never had it. Undated events sort LAST and are never filtered out.
  */
     when?: string;
+    /** Scheduled start shown on visit rows while the recorded start drives history. */
+    bookedStart?: string;
+    visitStatus?: "Checked in" | "In progress" | "Completed";
     /**
  * What `when` was, where a bare date would mislead. "Entered" for a result nobody has released: its
  * time is the entry, not when the sample was taken.
@@ -193,18 +196,28 @@ const monthLabelOf = (key: string): string => {
     return at.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 };
 
-/**
- * Newest first, and undated last.
- *
- * NOT a plain `b.when - a.when`. `undefined` in that arithmetic is `NaN`, every comparison with NaN
- * is false, and the sort silently leaves those rows wherever they happened to be - which reads as a
- * random ordering rather than as a rule.
- */
-const byNewestFirst = (a: RecordEvent, b: RecordEvent): number => {
-    if (a.when && b.when) return b.when.localeCompare(a.when);
-    if (a.when) return -1;
-    if (b.when) return 1;
-    return 0;
+/** The timestamp shown for a visit. A booking on a different day is shown separately. */
+export const visitRowWhen = (event: RecordEvent): string | undefined => {
+    if (event.kind !== "visit" || !event.bookedStart?.includes("T")) return event.when;
+    const bookedDay = dayKeyOf(event.bookedStart);
+    return bookedDay && bookedDay === dayKeyOf(event.when) ? event.bookedStart : event.when;
+};
+
+const recordOrderTime = (event: RecordEvent): number => {
+    const when = visitRowWhen(event);
+    if (!when) return -Infinity;
+    // Treat a calendar date as that day in the viewer's zone, just as the row does.
+    const at = DATE_ONLY.test(when)
+        ? Date.parse((when.length === 7 ? when + "-01" : when) + "T00:00:00")
+        : Date.parse(when);
+    return Number.isFinite(at) ? at : -Infinity;
+};
+
+/** Newest shown time first, with undated records last. */
+export const byNewestFirst = (a: RecordEvent, b: RecordEvent): number => {
+    const left = recordOrderTime(a);
+    const right = recordOrderTime(b);
+    return left === right ? 0 : right - left;
 };
 
 /**
@@ -558,6 +571,56 @@ const RESULT_NOT_BACK = new Set(["registered", "cancelled", "entered-in-error"])
 const PRESCRIPTION_NOT_WRITTEN = new Set(["draft", "entered-in-error"]);
 
 export const visitHappened = (encounter: Encounter): boolean => !VISIT_NOT_HAPPENED.has(encounter.status);
+
+const encounterVisitStatus: Partial<Record<Encounter["status"], RecordEvent["visitStatus"]>> = {
+    arrived: "Checked in",
+    triaged: "Checked in",
+    "in-progress": "In progress",
+    onleave: "In progress",
+    finished: "Completed",
+};
+
+const appointmentVisitStatus: Partial<Record<Appointment["status"], RecordEvent["visitStatus"]>> = {
+    arrived: "Checked in",
+    "checked-in": "Checked in",
+    fulfilled: "Completed",
+};
+
+/** My Visits combines encounter records with attendance explicitly recorded on a booking. */
+export const patientVisitEvents = (encounters: readonly Encounter[], appointments: readonly Appointment[] = []): RecordEvent[] => {
+    const startOf = appointmentStartOf(appointments);
+    const bookingIdsFor = (encounter: Encounter) =>
+        (encounter.appointment ?? []).map((link) => referenceTarget(link.reference, "Appointment")?.id);
+    const linkedBookingIds = new Set(encounters.flatMap(bookingIdsFor));
+    const completedBookingIds = new Set(appointments
+        .filter((appointment) => appointment.status === "fulfilled" && appointment.id)
+        .map((appointment) => appointment.id));
+    const recordedEncounters = encounters.filter(visitHappened);
+    const recordedBookingIds = new Set(recordedEncounters.flatMap(bookingIdsFor));
+    const recorded = recordedEncounters.map((encounter) => ({
+        ...visitEvent(encounter, startOf),
+        bookedStart: encounter.appointment?.map((link) => startOf(link.reference)).find(Boolean),
+        visitStatus: bookingIdsFor(encounter).some((id) => completedBookingIds.has(id))
+            ? "Completed" as const : encounterVisitStatus[encounter.status],
+    }));
+    const bookingOnly: RecordEvent[] = appointments.flatMap((appointment) => {
+        const visitStatus = appointmentVisitStatus[appointment.status];
+        const represented = appointment.status === "fulfilled" ? recordedBookingIds : linkedBookingIds;
+        if (!visitStatus || !appointment.id || represented.has(appointment.id)) return [];
+        const actors = appointment.participant.map((participant) => participant.actor);
+        const clinician = firstOfType(actors, "Practitioner") ?? firstOfType(actors, "PractitionerRole");
+        return [{
+            id: `Appointment/${appointment.id}`,
+            kind: "visit",
+            when: appointment.start,
+            visitStatus,
+            title: clinician?.display?.trim() ?? "",
+            ...practiceOf(appointment),
+            ...clinicianOf(clinician),
+        }];
+    });
+    return [...recorded, ...bookingOnly];
+};
 export const careHappened = (episode: EpisodeOfCare): boolean => !CARE_NOT_HAPPENED.has(episode.status);
 export const resultCameBack = (report: DiagnosticReport): boolean => !RESULT_NOT_BACK.has(report.status);
 export const prescriptionWritten = (request: MedicationRequest): boolean =>

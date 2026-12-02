@@ -4,6 +4,7 @@ import { environment } from "../environments/environment.ts";
 import { relayServerFailure } from "../utils/fetchFailureMessage";
 import { isSaveRetired, SaveRetiredError } from "../utils/saveOperation";
 import { onViewerChange } from "../utils/writeThroughHold";
+import { CLAIM_ARRIVAL_DEADLINE_MS } from "./useClaimedReferralArrival";
 import { readReferralContacts } from "../utils/referralContactHistory";
 import type { ReferralContactAttempt } from "../services/ReferralWorkbenchService";
 import {
@@ -65,6 +66,8 @@ export interface ReferralQueueRow {
   patientDisplay?: string;
   /** Why it was placed - what a coordinator relays when they ring the receiving practice. */
   reasonText?: string;
+  /** The service named on the referral order, when provided. */
+  requestedService?: string;
   patientBookedAt?: string;
   /**
    * How delivery to a practice on Akashic went, absent for a referral never routed in-system. The order
@@ -129,6 +132,7 @@ export interface ReferralQueueResponse {
     authoredOn?: string;
     patientDisplay?: string;
     reasonText?: string;
+    requestedService?: string;
     closureReason?: string;
     patientBookedAt?: string;
     delivery?: string;
@@ -165,6 +169,7 @@ export const toRow = (raw: NonNullable<ReferralQueueResponse["referrals"]>[numbe
   authoredOn: raw.authoredOn,
   patientDisplay: raw.patientDisplay,
   reasonText: raw.reasonText,
+  requestedService: typeof raw.requestedService === "string" ? raw.requestedService.trim() || undefined : undefined,
   closureReason: raw.closureReason,
   patientBookedAt: raw.patientBookedAt,
   delivery: isReferralDelivery(raw.delivery) ? raw.delivery : undefined,
@@ -200,6 +205,7 @@ export type QueueRefresh = "read" | "retry" | "refused";
 
 /** How long a quiet re-read may take before it is cancelled and its callers are told to try again. */
 export const QUIET_READ_DEADLINE_MS = 20_000;
+const FHIR_ID = /^[A-Za-z0-9.-]{1,64}$/;
 
 const refusedOutright = (err: unknown) => [401, 403].includes((err as { status?: number })?.status ?? 0);
 
@@ -223,6 +229,8 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
   const applied = useRef(0);
   const scope = useRef(0);
   const lastLoad = useRef(0);
+  const indexedTasks = useRef(new Set<string>());
+  const placedRows = useRef(new Map<string, { row: ReferralQueueRow; expiresAt: number }>());
   // Reads still in flight, cancelled the moment the practice, the viewer or the permission to read moves on.
   const inFlight = useRef(new Set<AbortController>());
   const practice = useRef(organizationId);
@@ -230,27 +238,46 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
 
   // Every outcome, a failure too, retires the reads started before it, and is applied in the same step
   // that checks it is still the newest in this practice.
-  const read = useCallback(async (asLoad: boolean, controller = new AbortController()) => {
+  const read = useCallback(async (asLoad: boolean, controller = new AbortController(), placedTask?: string) => {
     if (!enabledRef.current) return "disabled" as const;
     const ticket = ++started.current;
     const inScope = scope.current;
-    const newest = () => inScope === scope.current && ticket > applied.current;
+    const organization = practice.current;
+    const belongs = () => inScope === scope.current && organization === practice.current && enabledRef.current;
+    // Reading one placed row never replaces the list or retires a list read in flight.
+    const newest = () => belongs() && (placedTask !== undefined || ticket > applied.current);
     if (asLoad) lastLoad.current = ticket;
     const settleLoading = () => { if (asLoad && lastLoad.current === ticket) setLoading(false); };
     // Admitted for this scope only: checked before the request is prepared and again just before it is sent.
     inFlight.current.add(controller);
-    const admit = () => { if (inScope !== scope.current || !enabledRef.current) throw new SaveRetiredError(); };
+    const admit = () => { if (!belongs()) throw new SaveRetiredError(); };
     try {
-      const response = await get<ReferralQueueResponse>(`${environment.fhirIntakeApi}/referral/queue`, {
-        admit, signal: controller.signal, organizationId: practice.current,
+      const query = placedTask ? `?placedTask=${encodeURIComponent(placedTask)}` : "";
+      const response = await get<ReferralQueueResponse>(`${environment.fhirIntakeApi}/referral/queue${query}`, {
+        admit, signal: controller.signal, organizationId: organization,
       });
       // A read cancelled at its deadline publishes nothing, whether or not a newer read has answered yet.
       if (!newest() || controller.signal.aborted) {
         if (inScope === scope.current) settleLoading();
         return "stale" as const;
       }
+      const listed = (response?.referrals ?? []).map(toRow);
+      if (placedTask) {
+        const [row] = listed;
+        if (listed.length === 1 && row.taskId === placedTask && row.orderId && row.state && directionOf(row, organization) === "outbound"
+          && !indexedTasks.current.has(placedTask) && !placedRows.current.has(placedTask)) {
+          placedRows.current.set(placedTask, { row, expiresAt: Date.now() + CLAIM_ARRIVAL_DEADLINE_MS });
+          setRows(current => [row, ...current]);
+        }
+        return "read" as const;
+      }
       applied.current = ticket;
-      setRows((response?.referrals ?? []).map(toRow));
+      indexedTasks.current = new Set(listed.flatMap(row => row.taskId ? [row.taskId] : []));
+      const now = Date.now();
+      for (const [taskId, placed] of placedRows.current) {
+        if (indexedTasks.current.has(taskId) || placed.expiresAt <= now) placedRows.current.delete(taskId);
+      }
+      setRows([...Array.from(placedRows.current.values(), placed => placed.row), ...listed]);
       setTruncated(response?.truncated === true);
       setRefused(false);
       setError(undefined);
@@ -261,14 +288,14 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
         if (inScope === scope.current) settleLoading();
         return "stale" as const;
       }
-      applied.current = ticket;
-      console.error("Error reading the referral queue:", err);
       if (refusedOutright(err)) {
         // An authoritative refusal: every read prepared before it is retired with it, and none starts on its own.
         scope.current += 1;
         applied.current = started.current;
         inFlight.current.forEach((other) => { if (other !== controller) other.abort(); });
         // Nothing listed before it stays on screen or openable.
+        indexedTasks.current.clear();
+        placedRows.current.clear();
         setRows([]);
         setTruncated(false);
         setRefused(true);
@@ -276,6 +303,9 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
         setLoading(false);
         return "refused" as const;
       }
+      if (placedTask) return "failed" as const;
+      applied.current = ticket;
+      console.error("Error reading the referral queue:", err);
       if (asLoad) setError(relayServerFailure(err, "Could not load referrals. Please try again."));
       settleLoading();
       return "failed" as const;
@@ -288,6 +318,18 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
     if (!enabledRef.current) return;
     setLoading(true);
     await read(true);
+  }, [read]);
+
+  const readPlaced = useCallback(async (taskId: string, organization: string) => {
+    if (organization !== practice.current || !FHIR_ID.test(taskId) || taskId === "." || taskId === ".."
+      || indexedTasks.current.has(taskId) || placedRows.current.has(taskId)) return;
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), QUIET_READ_DEADLINE_MS);
+    try {
+      await read(false, controller, taskId);
+    } finally {
+      clearTimeout(deadline);
+    }
   }, [read]);
 
   /** Asks again without the loading state; a failed read keeps the list that is on screen. One read per call. */
@@ -330,6 +372,8 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
     applied.current = started.current;
     inFlight.current.forEach((controller) => controller.abort());
     inFlight.current.clear();
+    indexedTasks.current.clear();
+    placedRows.current.clear();
     setRows([]);
     setTruncated(false);
     setRefused(false);
@@ -353,5 +397,5 @@ export const useReferralQueue = (organizationId?: string, enabled = true) => {
     };
   }, [startScope, organizationId, enabled]);
 
-  return { rows, loading, error, truncated, refused, reload: load, refresh, refreshQuietly, organizationId };
+  return { rows, loading, error, truncated, refused, reload: load, refresh, refreshQuietly, readPlaced, organizationId };
 };

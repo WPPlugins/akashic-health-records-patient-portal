@@ -26,6 +26,7 @@ interface InboundAccessActionsProps {
   joined?: boolean;
   grant?: AuthorityGrant;
   onUpdatePermissions?: () => void;
+  permissionsReadOnly?: boolean;
   /** Opens what this person has opened or changed on the record. */
   onShowActivity?: () => void;
   onRevoked: () => void;
@@ -42,6 +43,7 @@ export const InboundAccessActions = ({
   joined,
   grant,
   onUpdatePermissions,
+  permissionsReadOnly = false,
   onShowActivity,
   onRevoked,
   variant = "rows",
@@ -56,8 +58,7 @@ export const InboundAccessActions = ({
   const invited = inviteAnswerOf(relatedPerson) !== "accepted" || joined === false;
   const kept = guardianKeepsGrant(relatedPerson);
   const keptNote = <p className="care-access-sub">{GUARDIAN_KEEPS_GRANT_MESSAGE}</p>;
-  // Nothing can be revoked here once the grant is the guardian's to keep, or the guardianship has ended.
-  const unrevocable = kept || ended;
+  const unrevocable = permissionsReadOnly || kept || ended;
   // A confirmation already open when that turns out to be so closes, and does not reopen.
   useEffect(() => {
     if (unrevocable) setConfirming(false);
@@ -127,6 +128,7 @@ export const InboundAccessActions = ({
   if (variant === "button") {
     if (ended) return null;
     if (kept) return keptNote;
+    if (permissionsReadOnly) return null;
     return (
       <>
         <button
@@ -155,8 +157,8 @@ export const InboundAccessActions = ({
       {onUpdatePermissions && !kept && !ended && (
         <PersonAction
           icon={ShieldUser}
-          label="Update permissions"
-          sub={grant ? describeCurrentAccess(TIER_LABELS[grant.tier], grant.allowBillingView) : "What they may do on your behalf."}
+          label={permissionsReadOnly ? "View permissions" : "Update permissions"}
+          sub={grant ? describeCurrentAccess(TIER_LABELS[grant.tier], grant.allowBillingView) : "What they may do for this account."}
           onClick={onUpdatePermissions}
           disabled={revoking}
         />
@@ -170,7 +172,7 @@ export const InboundAccessActions = ({
           disabled={revoking}
         />
       )}
-      {!kept && !ended && (
+      {!unrevocable && (
         <PersonAction
           icon={UserRoundX}
           label={endLabel}

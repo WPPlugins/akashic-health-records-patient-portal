@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
+import { RecordNameFilter, matchesRecordName } from "../../../../../components/RecordNameFilter/RecordNameFilter";
 import { Link, useNavigate } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import type { Appointment, EpisodeOfCare } from "fhir/r4";
 
 import { useFhirAppointments, useFhirEncounters, useFhirEpisodesOfCare } from "../../../../../hooks";
-import { ownedRead } from "../../../../../hooks/usePatientRecordStream";
-import { appointmentStartOf } from "../../../../../utils/visitWhen";
+
+import { appointmentVisitRead, ownedRead } from "../../../../../hooks/usePatientRecordStream";
 import { useKeptScroll, useKeptTab } from "../../../../../hooks/useKeptPlace";
 import { EmptyState } from "../../../../../components/ui/empty-state";
 import { ResourceListStatus } from "../../../../../components/ui/resource-list-status";
 import { Skeleton } from "../../../../../components/ui/skeleton";
-import { careEvent, careHappened, visitEvent, visitHappened } from "../../../../../utils/patientRecordStream";
+import { careEvent, careHappened, groupEventsByMonth, patientVisitEvents } from "../../../../../utils/patientRecordStream";
 import { categorizePatientAppointments } from "../../../../../utils/patientAppointmentCategorization";
-import { recentVisits, visitsEmptyTitle } from "../../../../../utils/recordHeadings";
-import { groupEventsByMonth } from "../../../../../utils/patientRecordStream";
+import { recentVisits, recordedVisitsEmptyDescription, visitsEmptyTitle } from "../../../../../utils/recordHeadings";
+
 import { PATIENT_RECORD_DESTINATIONS } from "../../../patientRecordNav";
 import { useOptionalAuthServiceContext } from "../../../../../services/AuthService";
 import { patientAccountLabel } from "../../../../../utils/patientAccountLabel";
@@ -48,17 +49,16 @@ export const VisitsPage = () => {
     const actingAs = useOptionalAuthServiceContext()?.actingAs;
     const encounters = useFhirEncounters();
     const episodes = useFhirEpisodesOfCare();
-    const appointments = useFhirAppointments();
+    const appointments = useFhirAppointments({ refreshOnEntry: true });
     const visitsRead = ownedRead(encounters, encounters.encountersList);
     const coursesRead = ownedRead(episodes, episodes.episodesOfCareList);
     // Back from a visit returns to the same tab and place.
     const [tab, setTab] = useKeptTab("ahr-record-visits", TABS);
+    const [nameQuery, setNameQuery] = useState("");
+    const searching = Boolean(nameQuery.trim());
 
-    const appointmentsList = ownedRead(appointments, appointments.appointmentsList).list;
-    const events = useMemo(() => {
-        const startOf = appointmentStartOf(appointmentsList);
-        return visitsRead.list.filter(visitHappened).map((encounter) => visitEvent(encounter, startOf));
-    }, [visitsRead.list, appointmentsList]);
+    const bookingRead = appointmentVisitRead(appointments);
+    const events = useMemo(() => patientVisitEvents(visitsRead.list, bookingRead.list), [visitsRead.list, bookingRead.list]);
     const { recent, older } = useMemo(() => recentVisits(events, Date.now()), [events]);
     const recentIds = useMemo(() => new Set(recent.map((event) => event.id)), [recent]);
     // Under month headings in both tabs: a row shows only its day, so the heading carries the month and year.
@@ -69,6 +69,8 @@ export const VisitsPage = () => {
         () => coursesRead.list.filter(careHappened).map((episode) => ({ ...careEvent(episode), to: `course:${episode.id}` })),
         [coursesRead.list],
     );
+    const matches = searching ? groupEventsByMonth([...events, ...courses]
+        .filter(event => matchesRecordName(nameQuery, event.lead, event.title, event.detail))) : [];
     // Only which course is open is kept. The record shown is always the current allowed read's copy, so a
     // lost or refused read, or another patient's list, closes it, and a newer edition replaces it.
     const [openCourseId, setOpenCourseId] = useState<string | undefined>();
@@ -84,10 +86,10 @@ export const VisitsPage = () => {
         [appointments.listIsThisPatients, appointments.appointmentsList],
     );
 
-    const loading = visitsRead.loading || coursesRead.loading;
+    const loading = visitsRead.loading || coursesRead.loading || bookingRead.loading;
     const failed = visitsRead.error || coursesRead.error;
-    // An empty message is said only after both reads answered in full.
-    const answeredInFull = !loading && !failed && !visitsRead.incomplete && !coursesRead.incomplete;
+    const incomplete = visitsRead.incomplete || coursesRead.incomplete || bookingRead.incomplete;
+    const answeredInFull = !loading && !failed && !incomplete;
     useKeptScroll("ahr-record-visits", !loading);
     const open = (to: string) => navigate(to);
 
@@ -122,6 +124,9 @@ export const VisitsPage = () => {
                 ))}
             </div>
 
+            {!loading && events.length + courses.length > 0 && (
+                <RecordNameFilter label="Filter visits by name" value={nameQuery} onChange={setNameQuery} />
+            )}
             <ResourceListStatus
                 loading={false}
                 error={visitsRead.error ?? coursesRead.error}
@@ -129,7 +134,7 @@ export const VisitsPage = () => {
                 isEmpty={events.length + courses.length === 0}
                 resourceLabel="visits"
             />
-            {(visitsRead.incomplete || coursesRead.incomplete) && !failed && (
+            {incomplete && !failed && (
                 <p className="ak-notice ak-notice--sm" role="status">
                     {actingAs ? "Some of the patient’s visits could not be loaded." : "We could not load all of your visits, so some may be missing."}
                 </p>
@@ -141,6 +146,13 @@ export const VisitsPage = () => {
                         <Skeleton key={row} className="h-[91px] w-full rounded-none" />
                     ))}
                 </div>
+            ) : searching ? (
+                matches.length ? matches.map(month => (
+                    <section key={month.key} aria-label={month.label}>
+                        <p className="ahr-rs-month">{month.label}</p>
+                        {month.events.map(event => <RecordEventRow key={event.id} event={event} showPractice onOpen={event.kind === "care" ? showCourse : open} />)}
+                    </section>
+                )) : answeredInFull && <p className="text-sm text-secondary" role="status">No visits match that name.</p>
             ) : tab === "recent" ? (
                 recent.length > 0 ? (
                     recentMonths.map((month) => (
@@ -150,7 +162,12 @@ export const VisitsPage = () => {
                         </section>
                     ))
                 ) : answeredInFull ? (
-                    <EmptyState size="compact" className="ak-card ahr-rs-none" title={visitsEmptyTitle(older)} />
+                    <EmptyState
+                        size="compact"
+                        className="ak-card ahr-rs-none"
+                        title={visitsEmptyTitle(older)}
+                        description={older === 0 ? recordedVisitsEmptyDescription : undefined}
+                    />
                 ) : null
             ) : (
                 <>

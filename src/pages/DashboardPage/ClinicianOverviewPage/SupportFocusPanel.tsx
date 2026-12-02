@@ -4,7 +4,7 @@ import { MapPin } from 'lucide-react';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
 import { usePatientSnapshot } from '../../../hooks/usePatientSnapshot';
 import { SnapshotChart } from '../../../components/PatientSnapshot/SnapshotChart';
-import { availableActions, encounterHasRoom, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
+import { dayVisitActions, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
 import { useEncounterActions } from './useEncounterActions';
 import { VitalsForm } from './VitalsForm';
 import { RoomPickerDialog } from './RoomPickerDialog';
@@ -68,7 +68,7 @@ export const SupportFocusPanel: React.FC<Props> = ({ item, patient: supplied, on
 
       {/* action bar */}
       <div className="flex gap-2.5 flex-wrap p-4 bg-sunken border-b border-line">
-        {availableActions(item.status, 'support', encounterHasRoom(item.encounter), roomsInUse).map((a) => (
+        {dayVisitActions(item, 'support', roomsInUse).map((a) => (
           <button key={a.kind} type="button" disabled={busy} onClick={() => run(a)} className={`${BTN_CLASS[a.variant]} ${busy ? 'opacity-60 cursor-wait' : ''}`}>
             {a.label}
           </button>

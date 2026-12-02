@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { HealthcareService, PractitionerRole, Schedule } from 'fhir/r4';
+import type { HealthcareService, Location, PractitionerRole, Schedule } from 'fhir/r4';
 import type { PractitionerWithRoles } from '../services/PractitionerService';
 import {
   getScheduleBookingFlags,
@@ -51,6 +51,8 @@ export interface UseStaffBookabilityContextOptions {
   serviceBasis?: ServiceCatalogueBasis;
   /** Optional. Only affects whether an all-locations widening is worth mentioning. */
   locationCount?: number;
+  /** Use the practice locations already read by the caller, including its virtual locations. */
+  locationsList?: Location[];
   /** Optional override, chiefly for tests. */
   now?: Date;
 }
@@ -61,12 +63,14 @@ export const useStaffBookabilityContext = ({
   healthcareServicesComplete,
   serviceBasis,
   locationCount,
+  locationsList: sharedLocations,
   now,
 }: UseStaffBookabilityContextOptions): BookabilityContext => {
   const { getScheduleAvailabilityEvents } = useScheduleServiceContext();
   const { transformFromFhirPractitionerRole } = usePractitionerRoleServiceContext();
   // - the two org-level telehealth facts, read once here so no call site can forget them.
-  const { locationsList } = useFhirLocations();
+  const { locationsList: localLocations } = useFhirLocations({ autoLoad: sharedLocations === undefined });
+  const locationsList = sharedLocations ?? localLocations;
   const { currentOrganization } = useAuthServiceContext();
   const seatStanding = useSeatStanding();
 

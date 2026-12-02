@@ -16,7 +16,7 @@ import type { PortalPageState, PortalPageType } from "./wpAdminApi";
 export const ORGANIZATION_SERVICES_REVIEWED_EXTENSION_URL =
   "https://akashichealthrecords.com/fhir/extensions/services-reviewed";
 
-export type SetupStepId = "owner" | "msa" | "baa" | "location" | "contact" | "services" | "clinician" | "coordinator" | "routing";
+export type SetupStepId = "owner" | "msa" | "baa" | "part2" | "location" | "contact" | "services" | "clinician" | "coordinator" | "routing";
 
 // checking: the read has not answered. unavailable: it failed. Neither counts as done or as todo.
 export type SetupStepState = "done" | "todo" | "checking" | "unavailable";
@@ -32,6 +32,8 @@ export type SetupFacts = {
   baaActive: SetupFact;
   /** The owner's MSA acceptance; "none" while no MSA is published. A page that does not read it leaves it out. */
   msaAccepted?: SetupFact | "none";
+  /** Whether the practice administrator has a Part 2 declaration on file. */
+  part2Recorded?: SetupFact;
   primaryLocationReady: SetupFact;
   contactReady: boolean;
   servicesReviewed: boolean;
@@ -61,6 +63,7 @@ const msaStep = (facts: SetupFacts): SetupStep[] =>
 
 export const buildSetupSteps = (facts: SetupFacts, requireLiveAgreements = true): SetupStep[] => {
   const agreements: SetupStep[] = requireLiveAgreements ? [...msaStep(facts), { id: "baa", state: stateOf(facts.baaActive) }] : [];
+  const part2: SetupStep[] = "part2Recorded" in facts ? [{ id: "part2", state: stateOf(facts.part2Recorded) }] : [];
   if (facts.operatingScope === "receiving") {
     // Identity, then the owner and the agreement they sign, then who works referrals and where they land.
     // The office address comes before the coordinator: staff are only added under a practice with an address
@@ -72,6 +75,7 @@ export const buildSetupSteps = (facts: SetupFacts, requireLiveAgreements = true)
       { id: "contact", state: stateOf(facts.contactReady) },
       ...owner,
       ...agreements,
+      ...part2,
       { id: "location", state: stateOf(facts.primaryLocationReady) },
       { id: "coordinator", state: stateOf(facts.coordinatorAssigned) },
       { id: "routing", state: stateOf(Boolean(facts.routingChosen)) },
@@ -82,6 +86,7 @@ export const buildSetupSteps = (facts: SetupFacts, requireLiveAgreements = true)
     { id: "location", state: stateOf(facts.primaryLocationReady) },
     { id: "contact", state: stateOf(facts.contactReady) },
     ...agreements,
+    ...part2,
     { id: "services", state: stateOf(facts.servicesReviewed) },
     { id: "clinician", state: stateOf(facts.clinicianReady) },
   ];

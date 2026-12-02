@@ -7,7 +7,7 @@ import { useAuthServiceContext } from '../../services/AuthService';
 import { mediaFailureNotice } from '../../services/video/mediaFailure';
 import { DevicePicker } from './DevicePicker';
 import { useMeetingBarPanels } from './meetingBarPanels';
-import { useEncounterFinisher } from './encounterFinish';
+import { SAVE_VISIT_NOTE_FIRST, useEncounterFinisher } from './encounterFinish';
 import { finishBlockedMessage, isFinishRefusal } from '../../services/scribe/recordingDisposition';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { useOptionalActiveEncounterContext } from '../../pages/DashboardPage/ClinicianOverviewPage/ActiveEncounterContext';
@@ -53,10 +53,10 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
     // On a phone the call covers the page, so a refused End visit is said here, in the call.
     const [finishRefused, setFinishRefused] = useState<string | null>(null);
     const endVisit = async () => {
-        if (!confirmingFinish || confirmingFinish !== call.context) return;
+        if (!finishVisit?.hasSavedNote || ending || !confirmingFinish || confirmingFinish !== call.context) return;
         setConfirmingFinish(undefined);
         setFinishRefused(null);
-        const outcome = await finishVisit?.();
+        const outcome = await finishVisit.finish();
         if (isFinishRefusal(outcome)) setFinishRefused(finishBlockedMessage(outcome.blocked));
     };
 
@@ -176,7 +176,7 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
                 {!barPanels && isInitiator && finishVisit && callVisit && (
                     <button type="button" className="btn btn-red-ghost" disabled={ending}
                         onClick={() => setConfirmingFinish(call.context)}>
-                        End visit
+                        End and finish visit
                     </button>
                 )}
             </div>
@@ -192,7 +192,7 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
             {barPanels && isInitiator && finishVisit && callVisit && (
                 <button type="button" className="btn btn-red-ghost w-full" disabled={ending}
                     onClick={() => setConfirmingFinish(call.context)}>
-                    End visit
+                    End and finish visit
                 </button>
             )}
             {finishRefused && (
@@ -203,14 +203,14 @@ export const CallControls = ({ onShowFromRecord, onStopShowing, showing, partici
                     <DialogHeader>
                         <DialogTitle>Finish the visit for {patientName || 'this patient'}?</DialogTitle>
                     </DialogHeader>
-                    <p className="text-sm">
-                        This ends the call for everyone. Nobody can rejoin this ended visit. Your note’s draft or
-                        filed state does not change.
-                    </p>
+                    <div className="space-y-3 text-sm">
+                        {!finishVisit?.hasSavedNote && <p>{SAVE_VISIT_NOTE_FIRST}</p>}
+                        <p>This ends the call for everyone and marks the visit as finished. Nobody can rejoin the call.</p>
+                    </div>
                     <DialogFooter>
                         <button type="button" className="btn btn-blue-ghost" onClick={() => setConfirmingFinish(undefined)}>Cancel</button>
                         <button type="button" className="btn btn-red"
-                            onClick={() => void endVisit()}>
+                            disabled={ending || !finishVisit?.hasSavedNote} onClick={() => void endVisit()}>
                             End and finish
                         </button>
                     </DialogFooter>

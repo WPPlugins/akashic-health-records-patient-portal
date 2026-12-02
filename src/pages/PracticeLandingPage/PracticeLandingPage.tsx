@@ -36,7 +36,10 @@ const PracticeLandingPage = () => {
             </main>
 
             <footer className="mx-auto max-w-5xl px-4 pb-8 text-sm text-secondary">
-                <a href="/staff-portal/" className="underline">Staff login</a>
+                <div className="flex flex-wrap gap-4">
+                    <a href="/staff-portal/" className="underline">Staff login</a>
+                    <a href="/staff-portal/#/practice-invitations" className="underline">Accept a practice administrator invitation</a>
+                </div>
             </footer>
         </div>
     );

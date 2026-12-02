@@ -3,10 +3,15 @@ export const QUESTIONNAIRE_HIDDEN_URL = 'http://hl7.org/fhir/StructureDefinition
 
 export const isUrlParameterName = (value: string): boolean => /^[A-Za-z0-9_.-]{1,64}$/.test(value);
 
-export const isHiddenTextField = (item: {
+type PublicHiddenField = {
     type?: string;
     hidden?: boolean;
     repeats?: boolean;
     answerOption?: unknown[];
-}): boolean => item.hidden === true && (item.type === 'string' || item.type === 'text')
-    && !item.repeats && !item.answerOption?.length;
+};
+
+export const supportsPublicHiddenField = (item: PublicHiddenField): boolean =>
+    (item.type === 'string' || item.type === 'text') && !item.repeats && !item.answerOption?.length;
+
+export const isHiddenTextField = (item: PublicHiddenField): boolean =>
+    item.hidden === true && supportsPublicHiddenField(item);

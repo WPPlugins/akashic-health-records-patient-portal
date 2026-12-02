@@ -68,7 +68,7 @@ import {
 import { Info } from 'lucide-react';
 import { buildPublicFormSnapshot } from '../../../../utils/publicFormSnapshot.ts';
 import { isPublicFormDraft } from '../../../../utils/publicFormKind.ts';
-import { isHiddenTextField, isUrlParameterName } from '../../../../utils/publicFormUrlField';
+import { isHiddenTextField, isUrlParameterName, supportsPublicHiddenField } from '../../../../utils/publicFormUrlField';
 import { publicFormAsksForEmail } from '../../../../utils/publicFormAsksForEmail';
 import { usePublicFormService } from '../../../../services/PublicFormService.tsx';
 import FieldWidthControl from './FieldWidthControl.tsx';
@@ -93,6 +93,7 @@ import {
     fieldTypePatch,
     listFields,
     namedFieldType,
+    restorePublicUrlInputs,
     withPlainLabels
 } from './builderFields.ts';
 import { moveItemInTree, moveWithinList } from '../../../../utils/questionnaireReorder';
@@ -511,9 +512,24 @@ const QuestionnaireEditor = () => {
         return true;
     };
 
+    const validPublicHiddenFields = (fields: ExtendedQuestionnaireItem[] = []): boolean => {
+        if (!isPublic) return true;
+        const pending = [...fields].reverse();
+        while (pending.length) {
+            const field = pending.pop()!;
+            if (field.hidden && !supportsPublicHiddenField(field)) {
+                setError(`“${fieldName(field)}” cannot be hidden on a public form. Turn off Hidden field or change it to single-answer text.`);
+                return false;
+            }
+            pending.push(...(field.item ?? []).slice().reverse());
+        }
+        return true;
+    };
+
     const onSubmit = async (data: any, isTemplate: boolean = false, thenPublish = false) => {
         setSuccess(undefined);
         setError(undefined);
+        if (thenPublish && !validPublicHiddenFields(data.item)) return;
         if (!validUrlParameters(data.item)) return;
 
         if (segment === 'items' && !data.title) {
@@ -623,7 +639,7 @@ const QuestionnaireEditor = () => {
             items && items.length > 0
                 ? items
                 : ((formValues as { item?: ExtendedQuestionnaireItem[] }).item ?? []);
-        if (!validUrlParameters(liveItems)) return undefined;
+        if (!validPublicHiddenFields(liveItems) || !validUrlParameters(liveItems)) return undefined;
         return buildPublicFormSnapshot(transformToFhirQuestionnaire({ ...formValues, item: liveItems }, isPublic));
     };
 
@@ -720,6 +736,13 @@ const QuestionnaireEditor = () => {
         }
     };
 
+    const resetAfterStructureChange = (edit: (form: Questionnaire) => Questionnaire = form => form) => {
+        const draft = getValues();
+        const rebuilt = transformFromFhirQuestionnaire(edit(transformToFhirQuestionnaire(draft, isPublic)));
+        if (isPublic) restorePublicUrlInputs(draft.item, rebuilt.item);
+        reset(rebuilt);
+    };
+
     // Moves change sibling indexes, so they go through the same transform and reset cycle as dragging.
     const moveSelectedWithinGroup = (delta: -1 | 1, item = selectedItem) => {
         if (!item) return;
@@ -732,7 +755,7 @@ const QuestionnaireEditor = () => {
         if (from === -1 || to < 0 || to >= siblings.length) return;
 
         setValue(listPath, moveWithinList(siblings, from, to));
-        reset(transformFromFhirQuestionnaire(transformToFhirQuestionnaire(getValues(), isPublic)));
+        resetAfterStructureChange();
         reselect(item.linkId);
     };
 
@@ -744,7 +767,7 @@ const QuestionnaireEditor = () => {
         if (!nextTree) return;
 
         setValue('item', nextTree);
-        reset(transformFromFhirQuestionnaire(transformToFhirQuestionnaire(getValues(), isPublic)));
+        resetAfterStructureChange();
         reselect(selectedItem.linkId);
     };
 
@@ -769,10 +792,7 @@ const QuestionnaireEditor = () => {
         itemArray.splice(index, 0, added);
         setValue(listPath, itemArray);
 
-        const q = transformToFhirQuestionnaire(getValues());
-        const transformedQ = transformFromFhirQuestionnaire(q);
-
-        reset(transformedQ);
+        resetAfterStructureChange();
         const selected = findItemByLinkId(getValues('item'), added.linkId) as ExtendedQuestionnaireItem | null;
         setSelectedItem(selected ?? null);
         setFieldTab('settings');
@@ -827,13 +847,7 @@ const QuestionnaireEditor = () => {
                 });
         };
 
-        const q = transformToFhirQuestionnaire(getValues());
-        const filteredItems = removeFromItemArray(q.item ?? []);
-        const transformedQ = transformFromFhirQuestionnaire({
-            ...q,
-            item: filteredItems
-        });
-        reset(transformedQ);
+        resetAfterStructureChange(form => ({ ...form, item: removeFromItemArray(form.item ?? []) }));
 
         if (selectedItem) {
             if (selectedItem.linkId === linkIdToRemove) {
@@ -1375,7 +1389,10 @@ const QuestionnaireEditor = () => {
                                     className="btn btn-blue-ghost"
                                     onClick={() => {
                                         const values = getValues();
-                                        previewMethods.reset({ ...values, item: items && items.length > 0 ? items : values.item });
+                                        const liveItems = items?.length ? items : values.item;
+                                        if (!validPublicHiddenFields(liveItems)) return;
+                                        if (isPublic) setError(undefined);
+                                        previewMethods.reset({ ...values, item: liveItems });
                                         setPreviewOpen(true);
                                     }}>
                                 Preview
@@ -1896,6 +1913,7 @@ const QuestionnaireEditor = () => {
                         const itemControl = watchPath<ExtendedQuestionnaireItem['itemControl']>(`${path}.itemControl`);
                         const isSlider = type === 'integer' && itemControl?.code === 'slider';
                         const answerOptionArray = watchPath<ExtendedQuestionnaireItemAnswerOption[]>(`${path}.answerOption`);
+                        const canHideField = !isPublic || supportsPublicHiddenField({ type, repeats, answerOption: answerOptionArray });
                         const initialArray = watchPath<ExtendedQuestionnaireItemInitial[]>(`${path}.initial`);
                         const enableWhenArray = watchPath<ExtendedQuestionnaireItemEnableWhen[]>(`${path}.enableWhen`);
                         const fieldEntries = listFields(items ?? []);
@@ -2656,7 +2674,8 @@ const QuestionnaireEditor = () => {
                                                                        checked={field.value}
                                                                        onChange={field.onChange}
                                                                        label="Hidden field"
-                                                                       disabled={submitting}/>
+                                                                       help={canHideField ? undefined : 'Only single-answer text fields can be hidden on public forms.'}
+                                                                       disabled={submitting || (!canHideField && !field.value)}/>
                                                     )}/>
                                         {isPublic && isHiddenTextField({
                                             type, repeats, answerOption: answerOptionArray, hidden: watchPath<boolean>(`${path}.hidden`),
@@ -2850,6 +2869,7 @@ const QuestionnaireEditor = () => {
                                 <p className="ak-field-help">Use the grip to move a field. Drag its right edge to resize. Select it to edit.</p>
                                 <QuestionnairePreview selectedItem={selectedItem}
                                                       ignoreValidation layoutEditable
+                                                      publicFormEditor={isPublic}
                                                       onSelectItem={setSelectedItem}
                                                       onFieldClick={(linkId, moving) => selectField(linkId, false, !moving)}
                                                       renderFieldActions={item => {

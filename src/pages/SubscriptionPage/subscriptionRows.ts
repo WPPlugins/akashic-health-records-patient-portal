@@ -1,3 +1,5 @@
+import { formatMoney } from '../../utils/money';
+
 // The subscription page, as arithmetic. settled design (§4), decisions 1-12.
 //
 // THE ORGANIZING IDEA: a subscription page is A BILL YOU CAN READ AND ACT ON. The page this replaces
@@ -163,7 +165,10 @@ export function buildSubscriptionRows(input: SubscriptionRowsInput): Subscriptio
             return {
                 key: 'clinicianSeats',
                 name: 'Clinician seats',
-                description: 'Charged for each clinician after the first. Reception, billing and admin staff are free.',
+                description: 'One clinician seat is included. '
+                    + (unitPriceCents === undefined ? 'We could not load the extra seat price.'
+                        : `Each extra seat is ${formatMoney(unitPriceCents)}/mo.`)
+                    + ' Reception, billing and admin staff are free.',
                 // REPORTS, NEVER CONTROLS (§4 decision 4). Seats follow the clinicians enabled in
                 // Staff; editing them in two places is how the count drifts from the reality it bills.
                 kind: 'report',
@@ -178,14 +183,8 @@ export function buildSubscriptionRows(input: SubscriptionRowsInput): Subscriptio
                 unitMultiplier: 1,
                 quantity: billable,
                 enabled: billable > 0,
-                includedNote: unitPriceCents === undefined
-                    // Says we could not read the price rather than implying the seats are free. A
-                    // silent $0 on the one billed line is the reading an admin would act on.
-                    ? `${clinicianCount} enabled, first one free. We could not load the seat price — check Staff.`
-                    : billable === 0
-                        // A solo practice runs the whole platform free. "0 × $50" reads as a billing error.
-                        ? 'Your first clinician is free.'
-                        : `${clinicianCount} enabled, first one free.`,
+                includedNote: !input.clinicianCountSettling && Number.isSafeInteger(input.clinicianCount)
+                    ? `${clinicianCount} enabled ${clinicianCount === 1 ? 'clinician' : 'clinicians'}.` : undefined,
                 // The directory marks each provider without a seat and offers the grant on the row.
                 manageAt: '/dashboard/staff',
             } satisfies SubscriptionRow;
@@ -241,7 +240,7 @@ export function buildSubscriptionRows(input: SubscriptionRowsInput): Subscriptio
                       + 'finish setting it up, so appointment reminders and campaigns go out by email.'
                     : undefined,
                 unavailableReason: held('smsReminders') === 0 && smsPurchaseAvailable !== true
-                    ? 'We do not send text messages yet.'
+                    ? 'Text messaging is not available to buy yet.'
                     : undefined,
             } satisfies SubscriptionRow;
         })(),

@@ -180,6 +180,19 @@ export function clinicianSeatRemovalIsReady({
     return true;
 }
 
+export type ClinicianSeatOffer = { included: true } | { included: false; monthlyPrice?: string };
+
+/** Describe the next seat using the current count and the practice's configured price. */
+export function clinicianSeatOffer(enabledClinicians?: number, priceCents?: number): ClinicianSeatOffer | undefined {
+    if (enabledClinicians === undefined || !Number.isSafeInteger(enabledClinicians) || enabledClinicians < 0) return undefined;
+    if (enabledClinicians === 0) return { included: true };
+    return {
+        included: false,
+        monthlyPrice: priceCents !== undefined && Number.isSafeInteger(priceCents) && priceCents >= 0
+            ? `${formatMoney(priceCents)}/mo` : undefined,
+    };
+}
+
 export function describeClinicianSeatCharge({
     enabledClinicians,
     seatPriceCents,

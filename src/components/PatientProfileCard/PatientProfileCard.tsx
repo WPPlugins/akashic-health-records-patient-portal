@@ -38,7 +38,7 @@ import {
   getSmsVerification,
   isSmsDeliveryConsented,
 } from "../../config/communicationPreferences";
-import { extractOrganizationIds, MANAGING_PRACTICE_LABEL, NO_MANAGING_PRACTICE } from "../../utils/patientOrganizations";
+import { extractOrganizationIds } from "../../utils/patientOrganizations";
 import { useAuthServiceContext } from "../../services/AuthService.tsx";
 import { StaffSmsVerificationDialog } from "./StaffSmsVerificationDialog";
 import RecoverLoginEmailDialog from "../../pages/DashboardPage/PatientsPage/PatientPage/RecoverLoginEmailDialog.tsx";
@@ -584,7 +584,7 @@ const PatientProfileCard = ({
   const generalPractitioner = generalPractitionerLabel(patient);
   const managingPractice = patient.managingOrganization;
   const managingPracticeName = managingPractice?.display?.trim()
-    || (managingPractice?.reference || managingPractice?.identifier ? "No practice name recorded" : NO_MANAGING_PRACTICE);
+    || (managingPractice?.reference || managingPractice?.identifier ? "No practice name recorded" : undefined);
   const emergencyContactSource = patient.contact?.[0];
   const emergencyContactName = formatFhirHumanName(
     emergencyContactSource?.name,
@@ -758,11 +758,9 @@ const PatientProfileCard = ({
                 }
               />
               <div className="ahr-patient-profile-card__field--full">
-                <Field
-                  label="Patient portal account"
-                  variant="stacked"
-                  value={portalAccountStatus}
-                />
+                {portalAccountStatus && (
+                  <Field label="Patient portal account" variant="stacked" value={portalAccountStatus} />
+                )}
                 {!hasLogin && editable && patient.id && (
                   <div className="mt-2">
                     <button
@@ -1058,11 +1056,13 @@ const PatientProfileCard = ({
                 variant="stacked"
                 value={generalPractitioner || DASH}
               />
-              <Field
-                label={MANAGING_PRACTICE_LABEL}
-                variant="stacked"
-                value={managingPracticeName}
-              />
+              {managingPracticeName && (
+                <Field
+                  label="Practice that manages this record"
+                  variant="stacked"
+                  value={managingPracticeName}
+                />
+              )}
               <EditableField<EmergencyContactDraft>
                 label="Emergency contact"
                 variant="stacked"

@@ -56,6 +56,7 @@ export interface MyProxy {
     // but note the SAFE DEFAULT IS INVERTED here: `undefined` must read as "already has a login" (hide
     // the action), never as "offer it". Offering it wrongly is what caused the bug this field fixes.
     subjectHasLogin?: boolean;
+    subjectHasSignedInThemselves?: boolean;
     // - is this subject a minor? Gates the co-guardian invite, which is a minor-child
     // action and must not appear beside an adult spouse (the mistake `subjectHasLogin` above was added
     // to fix for the activate-login action).

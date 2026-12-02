@@ -216,7 +216,10 @@ const ConnectionReturnScreen = ({ audience }: { audience: ReturnAudience }) => {
         )}
         {elsewhere && <p className="records-note">You started this under another sign-in, so the result is not shown here.</p>}
         {claim && !claimUnavailable && !elsewhere && !shown && (
-          <p className="records-loading"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Connecting…</p>
+          <p className="records-loading" role="status">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            {audience.personal ? "Finishing your connection. Keep this page open." : "Connecting…"}
+          </p>
         )}
         {!elsewhere && shown?.kind === "connected" && (
           <p className="records-note">{shown.connection.renewing ? "Renewing access to " : "Connected to "}{systemName(shown.connection)}.</p>

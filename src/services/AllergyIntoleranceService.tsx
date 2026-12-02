@@ -1,4 +1,5 @@
 import type { ReadOptions } from '../hooks/anchorView/readOptions';
+import { useInFlightPatientSearch } from '../hooks/useInFlightPatientSearch';
 import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import { isAsOfIncomplete } from '../utils/searchTruncation';
 import { holdWrite, onViewerChange, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
@@ -250,7 +251,7 @@ export const useAllergyIntoleranceService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchAllergyIntolerances = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<AllergyIntolerance>> => {
+    const readAllergyIntolerances = useCallback(async (patient: Patient, options?: ReadOptions): Promise<Bundle<AllergyIntolerance>> => {
         const bundle = await fetchAllPagesAsBundle<AllergyIntolerance>((pageParam) => {
             const params = new URLSearchParams();
 
@@ -273,6 +274,11 @@ export const useAllergyIntoleranceService = () => {
             entry: settled.map((resource) => entries.find((entry) => entry.resource === resource) ?? { resource }),
         };
     }, [get, allergyPatientId, allergyFloor]);
+
+    const searchAllergyIntolerances = useInFlightPatientSearch('AllergyIntolerance', readAllergyIntolerances);
+    const fetchAllergyIntolerances = useCallback((patient: Patient, options?: ReadOptions) =>
+        options ? readAllergyIntolerances(patient, options) : searchAllergyIntolerances(patient),
+    [readAllergyIntolerances, searchAllergyIntolerances]);
 
     const fetchAllergyIntolerancesWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<AllergyIntolerance>> => {
         const now = Date.now();
@@ -302,7 +308,7 @@ export const useAllergyIntoleranceService = () => {
          */
         let published: Bundle<AllergyIntolerance>;
         try {
-            published = await fetchAllergyIntolerances(patient);
+            published = await (forceReload || shouldReload ? readAllergyIntolerances(patient) : searchAllergyIntolerances(patient));
         } catch (error) {
             // A limited read that could not show what is known: what was published before (a newer copy this read
             // may not show) is retired with it, and the list is no longer this patient's answer.
@@ -328,7 +334,7 @@ export const useAllergyIntoleranceService = () => {
         return published;
         // `lastUpserted` is no longer read here - the hold replaced the wait for it - so it is not a
         // dependency. It is still SET by a write, because it is what the write has to say.
-    }, [fetchAllergyIntolerances, unpackBundle, allergyPatientId, shouldReload]);
+    }, [readAllergyIntolerances, searchAllergyIntolerances, unpackBundle, allergyPatientId, shouldReload]);
 
     // `fresh`: the record as stored now, never the cached copy - what a refused save shows as "saved now".
     const fetchAllergyIntolerance = useCallback(async (id: string, fresh = false, transport?: SaveTransport): Promise<AllergyIntolerance> => {

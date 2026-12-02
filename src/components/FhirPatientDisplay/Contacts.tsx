@@ -90,21 +90,33 @@ const Slot = ({ heading, children }: { heading: string; children: ReactNode }) =
 
 /** How to reach you: primary and secondary phone and email, and addresses, edited as one section. */
 const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false, isProxyView = false }: ContactsProps) => {
-  const { currentUser } = useAuthServiceContext();
+  const { currentUser, fetchUserInfo, setCurrentUser } = useAuthServiceContext();
   const [changeLoginOpen, setChangeLoginOpen] = useState(false);
   // The sign-in email is the account's identity, not a contact point: read-only here, changed through
   // its own confirmation, and shown only on the viewer's own profile. It is the signed-in account's email
   // claim: the record's username tag can hold the account's UUID, which is not an email.
-  const isSelfProfile = Boolean(currentUser?.fhir?.id && patient.id && currentUser.fhir.id === patient.id);
+  const isSelfProfile = currentUser?.fhir?.resourceType === "Patient" && Boolean(patient.id && currentUser.fhir.id === patient.id);
   const loginEmail = isSelfProfile ? currentUser?.cognito?.email || undefined : undefined;
   const { fetchPatient } = usePatientServiceContext();
   const shownPatientId = useRef(patient.id);
+  const loginEmailRead = useRef(0);
   shownPatientId.current = patient.id;
-  // A committed change is read back through the section reload's path, for the same viewer and patient only.
+  // The login address belongs to the account. Refresh it for the same viewer and patient.
   const loginEmailChanged = ({ patientId, epoch }: LoginEmailChanged) => {
     const admit = () => {
       if (viewerEpoch() !== epoch || shownPatientId.current !== patientId) throw new DOMException("The viewer or record changed.", "AbortError");
     };
+    const accountSub = currentUser?.cognito?.sub;
+    if (isSelfProfile && accountSub && viewerEpoch() === epoch && shownPatientId.current === patientId) {
+      const read = ++loginEmailRead.current;
+      void fetchUserInfo().then((account) => {
+        admit();
+        if (account.sub !== accountSub || !account.email) return;
+        setCurrentUser((current) =>
+          loginEmailRead.current === read && viewerEpoch() === epoch && current?.cognito?.sub === accountSub && current.fhir?.id === patientId
+            ? { ...current, cognito: { ...current.cognito, email: account.email } } : current);
+      }).catch(() => undefined);
+    }
     void fetchPatient(patientId, false, undefined, true, { admit, signal: new AbortController().signal })
       .then((latest) => {
         admit();
@@ -240,7 +252,7 @@ const Contacts = ({ patient, updatePatient, onSeen, submitting, readOnly = false
               <ProfileField label="Login email">
                 <span className="profile-fields__v profile-section__login">
                   <span>{loginEmail || "Not recorded"}</span>
-                  <span className="profile-fields__hint">— where you sign in</span>
+                  <span className="profile-fields__hint">Use this email to sign in.</span>
                   {loginEmail && (
                     <button
                       type="button"

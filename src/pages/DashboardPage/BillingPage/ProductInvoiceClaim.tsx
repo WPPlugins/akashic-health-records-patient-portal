@@ -17,11 +17,14 @@ import { insuranceClearinghousePath } from './useInsuranceClearinghouseAccess';
 
 export const productInvoiceClaimPath = '/invoice-stedi-claim';
 
+export type RenderingNpiIssue = { kind: 'missing'; name?: string } | { kind: 'unconfirmed' };
+
 export type ProductClaimReview = ClaimSendReview & {
     invoiceVersion: string;
     visitId: string;
     primaryConditionId: string;
     lineIds: string[];
+    renderingNpiIssue?: RenderingNpiIssue;
 };
 
 const fields = [
@@ -193,6 +196,10 @@ export function ProductInvoiceClaim({ organizationId, invoiceId, patientId, canS
                 }
                 if (clearinghouse === 'claim-md') {
                     setNotice('Submit this claim in Claim.MD. This form cannot send the required authorization and insurance details.');
+                    return;
+                }
+                if (review.renderingNpiIssue) {
+                    setNotice('Check the NPI for the clinician who provided care. Review the charges again before sending.');
                     return;
                 }
                 const bundle = await operation.step(() => readBillingPatientCoverages(get, organizationId, patientId, operation.transport));

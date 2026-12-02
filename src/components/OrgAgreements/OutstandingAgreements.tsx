@@ -19,7 +19,7 @@ import {
 } from '../../services/OrgAuthorizationService.tsx';
 import { useFirstSignInGateStatus } from '../FirstSignInGate/firstSignInGateStatus.tsx';
 import { HttpError } from '../../services/HttpService.tsx';
-import { isPermanentDenial, relayServerFailure } from '../../utils/fetchFailureMessage';
+import { isPermanentDenial, isRetryableFailure, relayServerFailure } from '../../utils/fetchFailureMessage';
 import { formatDate } from '../../utils/dateUtils';
 import { cancelledForRefusedConsent, patientMayCancel } from '../../utils/appointmentCancellation';
 import type { ConsentInstrumentId } from '../../config/consentInstruments';
@@ -33,7 +33,7 @@ import { agreementPatientId, agreementSubject } from './agreementSubject';
 import { answerEligibilityOf } from '../../utils/proxyFormAuthority';
 import { isAgreementAuthorityLost, useProxyMayAnswerAgreements } from '../../hooks/useProxyMayAnswerAgreements';
 import { isSaveRetired } from '../../utils/saveOperation';
-import { practiceDecisionFollowUp, PRACTICE_TEAM_PENDING_COPY } from '../../utils/practiceDecisionFollowUp';
+import { practiceDecisionFollowUp } from '../../utils/practiceDecisionFollowUp';
 import DeclineAgreementConfirmation, { type CancellableAppointment } from './DeclineAgreementConfirmation';
 import { DismissibleAlert } from '../ui/dismissible-alert';
 import { appointmentVersion } from '../../utils/appointmentVersion';
@@ -80,7 +80,7 @@ const OutstandingAgreements = () => {
      */
     const mandatoryGateIsClear = useFirstSignInGateStatus() === 'clear';
 
-    const [agreements, setAgreements] = useState<OrgAgreementState[] | null>(null);
+    const [agreements, setAgreements] = useState<OrgAgreementState[] | 'unavailable' | null>(null);
     const [openInstrument, setOpenInstrument] = useState<ConsentInstrumentId | null>(null);
     const [document, setDocument] = useState<OrgAuthorizationAgreement | null>(null);
     const [documentError, setDocumentError] = useState<string | null>(null);
@@ -110,7 +110,13 @@ const OutstandingAgreements = () => {
     // The visits this decline did cancel, named in its notice so the patient can see where they went.
     const [cancelledByDecline, setCancelledByDecline] = useState<CancellableAppointment[]>([]);
     // The decline whose outcome the receipt reports; the receipt shows only while that subject and viewer stand.
-    const receiptOwner = useRef<{ belongs: () => boolean } | null>(null);
+    const receiptOwner = useRef<{ instrument: ConsentInstrumentId; belongs: () => boolean } | null>(null);
+    const clearDeclineReceipt = useCallback(() => {
+        receiptOwner.current = null;
+        setDeclineNotice(null);
+        setDeclineDone(false);
+        setCancelledByDecline([]);
+    }, []);
     // Whose answers these are. A change of viewer, practice or person withholds the statuses and holds read before it.
     const owner = agreementOwner(renderedViewer(currentUser), wpOrganization.current?.id, actingAs);
     const owned = useOwnerGeneration(owner);
@@ -129,7 +135,12 @@ const OutstandingAgreements = () => {
         const read = readEligibility();
         const forGeneration = owned.current();
         try {
-            const statuses = await getConsentStatuses(undefined, undefined, read.transport);
+            const load = () => getConsentStatuses(undefined, undefined, read.transport);
+            const statuses = await load().catch(error => {
+                if (!read.belongs() || !isRetryableFailure(error)) throw error;
+                read.transport.admit();
+                return load();
+            });
             // Only the newest read in scope is used at all; an overtaken one changes nothing on screen.
             if (!read.publish(answerEligibilityOf(statuses))) return;
             const { instruments } = statuses;
@@ -144,25 +155,13 @@ const OutstandingAgreements = () => {
             }));
         } catch (error) {
             if (!read.publish({ status: 'unavailable' })) return;
-            /**
-             * THE TWO FAILURES POINT IN OPPOSITE DIRECTIONS, and collapsing them is how the older
-             * prompt stranded an unproofed proxy in front of an unsatisfiable dialog.
-             *
-             * A 401/403 is not a transient failure - it is a definitive "this gate is not yours to
-             * answer". The server admits only the patient or a full-proxy related person, so this caller
-             * could not satisfy the notice even in principle. Render NOTHING; whether this patient has
-             * agreed is simply not information we were given.
-             *
-             * Anything else is a failed read, and there the safe direction is the other way: a gate that
-             * should be up must not disappear because one request did not come back.
-             */
             agreementsFor.current = forGeneration;
-            if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
+            if (error instanceof HttpError && isPermanentDenial(error.status)) {
                 setAgreements([]);
                 return;
             }
             console.error('Failed to read the consent statuses:', error);
-            setAgreements(ORG_AGREEMENT_ORDER.map((instrument) => ({ instrument, answer: 'outstanding' })));
+            setAgreements('unavailable');
         }
     // A different viewer, practice or person is a different answer: read again.
     }, [getConsentStatuses, mandatoryGateIsClear, asksAPractice, readEligibility, heldFor, owned.current, owner]);
@@ -191,10 +190,7 @@ const OutstandingAgreements = () => {
         setOpenInstrument(null);
         setDocument(null);
         setDocumentError(null);
-        receiptOwner.current = null;
-        setDeclineNotice(null);
-        setDeclineDone(false);
-        setCancelledByDecline([]);
+        clearDeclineReceipt();
     };
 
     const openAgreement = useCallback(async (instrument: ConsentInstrumentId) => {
@@ -247,11 +243,14 @@ const OutstandingAgreements = () => {
     const holdAnswer = useCallback((instrument: ConsentInstrumentId, answer: OrgAgreementState['answer'], generation: number) => {
         if (generation !== owned.current()) return;
         heldFor(generation).set(instrument, answer);
+        if (answer === 'agreed' && receiptOwner.current?.instrument === instrument && receiptOwner.current.belongs()) {
+            clearDeclineReceipt();
+        }
         if (agreementsFor.current !== generation) return;
-        setAgreements((current) => current && current.map((entry) => (
+        setAgreements((current) => !Array.isArray(current) ? current : current.map((entry) => (
             entry.instrument === instrument ? { ...entry, answer } : entry
         )));
-    }, []);
+    }, [clearDeclineReceipt, heldFor, owned.current]);
 
     // Agreed at the booking review step: shown here straight away.
     const renderedGeneration = owned.generation;
@@ -383,6 +382,11 @@ const OutstandingAgreements = () => {
             await operation.admitSend();
             const answered = await operation.step(() => decline(undefined, confirmingDecline, operation.transport), true);
             if (!operation.belongs()) return;
+            const agreedSinceDecline = () => heldFor(forGeneration).get(confirmingDecline) === 'agreed';
+            if (agreedSinceDecline()) {
+                closeDocument();
+                return;
+            }
             // The server cancels the visits too, and its count and any unfinished cleanup are what is reported.
             const serverCancelled = answered?.appointmentsCancelled ?? 0;
             const serverFollowUp = practiceDecisionFollowUp(answered?.consequencesIncomplete);
@@ -427,14 +431,19 @@ const OutstandingAgreements = () => {
                 return refused && read === 'standing' ? 'not-cancelled' as const : 'unknown' as const;
             }));
             if (!operation.belongs()) return;
+            if (agreedSinceDecline()) {
+                closeDocument();
+                return;
+            }
             const stranded = settled.filter((outcome) => outcome === 'not-cancelled').length;
             const unconfirmed = settled.filter((outcome) => outcome === 'unknown').length;
             const scheduleLeftBehind = settled.some((outcome, index) => outcome === 'cancelled' && unfinished[index].length > 0);
             const cancelledIds = new Set(doomed
                 .filter((_, index) => settled[index] === 'cancelled')
                 .map((appointment) => appointment.id));
-            receiptOwner.current = followUp;
+            receiptOwner.current = { instrument: confirmingDecline, belongs: followUp.belongs };
             setCancelledByDecline(preview.atRisk.filter((visit) => cancelledIds.has(visit.id)));
+            setDeclineDone(false);
             // Every count on the page reads the shared list, and none of them re-reads it on its own here.
             const refreshFor = subjectPatient();
             if (refreshFor && doomed.length > 0) {
@@ -463,8 +472,8 @@ const OutstandingAgreements = () => {
                 : ['Your answer is saved.', stranded === 0 ? '' : `${stranded === 1
                     ? 'One appointment could not be cancelled'
                     : `${stranded} appointments could not be cancelled`} - please contact the practice.`,
-                    unconfirmedLine.trim(), incompleteLine.trim(), serverFollowUp.teams ? PRACTICE_TEAM_PENDING_COPY : '',
-                    serverFollowUp.other ? 'Some follow-up steps are not finished yet. If something looks wrong, open Assistant and choose Submit a Support Ticket.' : '', scheduleLine.trim(),
+                    unconfirmedLine.trim(), incompleteLine.trim(), serverFollowUp.teams ? 'We could not confirm whether this practice is still on any of your care teams.' : '',
+                    serverFollowUp.other ? 'Contact the practice if you have questions about what happens next.' : '', scheduleLine.trim(),
                 ].filter(Boolean).join(' '));
 
             /**
@@ -511,7 +520,7 @@ const OutstandingAgreements = () => {
         } finally {
             idleAfter(operation);
         }
-    }, [closeDocument, confirmingDecline, decline, fetchAppointment, fetchAppointmentsWithPolling, holdAnswer, logout, organizationName, subjectPatient, readStatuses, begin, beginFollowUp, idleAfter, updateAppointment]);
+    }, [closeDocument, confirmingDecline, decline, fetchAppointment, fetchAppointmentsWithPolling, heldFor, holdAnswer, organizationName, subjectPatient, readStatuses, begin, beginFollowUp, idleAfter, updateAppointment]);
 
     const strandedNotice = declineNotice && receiptOwner.current?.belongs()
         ? (
@@ -548,6 +557,22 @@ const OutstandingAgreements = () => {
     // agreements notice has gone, which is exactly when it is the only thing left to say.
     const shown = agreementsFor.current === owned.generation ? agreements : null;
     if (!mandatoryGateIsClear || !asksAPractice || shown === null) return strandedNotice;
+    if (shown === 'unavailable') {
+        return (
+            <>
+                {strandedNotice}
+                <div className="ak-notice mb-4" role="alert">
+                    <p>We could not check your practice agreements.</p>
+                    <button type="button" className="btn btn-blue-ghost-sm" onClick={() => {
+                        setAgreements(null);
+                        void readStatuses();
+                    }}>
+                        Try again
+                    </button>
+                </div>
+            </>
+        );
+    }
     // Refused to this helper: why, from the access tier already known, never what the refused read would have said.
     const refusedToHelper = shown.length === 0 && actingAs && limitation;
 

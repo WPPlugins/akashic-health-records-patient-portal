@@ -209,9 +209,9 @@ export const PlaceReferralDialog = ({
           </div>
         )}
 
-        {chosen && (
+        {recipient && (
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+            {chosen && <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
               <div className="min-w-0">
                 <p className="text-xs text-secondary">Referring to</p>
                 <p className="truncate text-sm font-medium">{chosen}</p>
@@ -222,20 +222,7 @@ export const PlaceReferralDialog = ({
                 <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
                 Change
               </Button>
-            </div>
-
-            {/* THE CODE AND THE WORDS, IN THAT ORDER AND BOTH OPTIONAL. reasonCode is a coded
-                field and always was; a referral carrying only free text left its coding empty, which is
-                the one shape the record model refuses - free text sits beside a code, never instead of
-                it. The coordinator's queue reads the coding when there are no words, which is what made
-                a coded-only referral show a blank reason there. */}
-            <div>
-              {/* A SPAN AND NOT A LABEL, because the control below already carries its own
-                  aria-label - the picker is a search box plus a result list, and a label
-                  element bound to nothing is a promise to a screen reader that is not kept. */}
-              <span className="block text-sm font-medium">Diagnosis (optional)</span>
-              <DiagnosisPicker value={diagnosis} onChange={setDiagnosis} disabled={busy} />
-            </div>
+            </div>}
 
             <div>
               <label className="block text-sm font-medium" htmlFor="place-referral-reason">
@@ -248,6 +235,11 @@ export const PlaceReferralDialog = ({
                 placeholder="What you want them to see the patient for"
                 rows={3}
               />
+            </div>
+
+            <div>
+              <span className="block text-sm font-medium">Diagnosis (optional)</span>
+              <DiagnosisPicker value={diagnosis} onChange={setDiagnosis} disabled={busy} />
             </div>
 
             <div>

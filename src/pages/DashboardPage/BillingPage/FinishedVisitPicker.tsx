@@ -51,7 +51,9 @@ export default function FinishedVisitPicker({ organizationId, onClose, onSelect,
             <DialogContent className="max-h-[85vh] overflow-auto">
                 <DialogHeader>
                     <DialogTitle>Bill a finished visit</DialogTitle>
-                    <DialogDescription>Choose a finished visit to start an invoice.</DialogDescription>
+                    <DialogDescription>
+                        Choose a finished visit to start an invoice. If you plan to bill insurance, check that the visit record has a diagnosis code.
+                    </DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-wrap items-end gap-2">
                     <label htmlFor={`${id}-start`} className="ak-label">

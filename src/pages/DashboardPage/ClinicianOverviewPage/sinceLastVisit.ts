@@ -6,6 +6,8 @@ export const SINCE_LAST_VISIT_TYPES = [
   'Observation', 'MedicationRequest', 'MedicationStatement', 'AllergyIntolerance', 'Condition',
 ] as const;
 
+export const SINCE_LAST_VISIT_SNAPSHOT_TYPES = ['Encounter', ...SINCE_LAST_VISIT_TYPES] as const;
+
 export interface SinceGroup {
   resourceType: string;
   label: string;
@@ -57,7 +59,7 @@ const findLastVisitISO = (results: SnapshotTypeResult[], now: Date): string | un
 /**
  * From reconstructed snapshot results, derive what changed since the patient's last finished
  * encounter. Pure: filters in-scope types to items with `lastUpdated` after the anchor (or all,
- * when there's no prior visit). One snapshot call powers both the full chart and this summary.
+ * when there's no prior visit). The same reconstruction powers the full chart and this summary.
  */
 export const deriveSinceLastVisit = (
   results: SnapshotTypeResult[],

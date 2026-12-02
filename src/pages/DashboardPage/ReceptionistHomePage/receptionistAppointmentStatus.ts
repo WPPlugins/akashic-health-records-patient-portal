@@ -279,11 +279,10 @@ export const applyReceptionistAppointmentStatus = (
    * answer was no. An absence carrying a message, and the message a patient reads from it is "I
    * imagined it" or "something broke".
    *
-   * The PRIOR status is what makes it a decline: cancelling a BOOKED visit is an ordinary cancellation
-   * and keeps whatever reason it had. Asked here rather than at the two call sites so the details
-   * dialog and the booking form cannot disagree about what just happened.
+   * A pending request the practice turns down is a decline. If the patient asked to cancel the
+   * request, keep that reason so the patient sees that their request was cancelled.
    */
-  if (nextStatus === "cancelled" && AWAITING_APPROVAL_STATUSES.has(appointment.status)) {
+  if (nextStatus === "cancelled" && cancelledBy !== "patient" && AWAITING_APPROVAL_STATUSES.has(appointment.status)) {
     return cancelledAsDeclinedRequest(nextAppointment);
   }
   if (nextStatus === "cancelled" && cancelledBy) {

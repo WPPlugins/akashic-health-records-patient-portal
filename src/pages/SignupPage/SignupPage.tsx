@@ -699,7 +699,7 @@ const SignupPage = () => {
                 style={{ width: '100%', justifyContent: 'center' }}
                 onClick={() => navigate('/login')}
             >
-                Already have an account? Sign In
+                Already have an account? Sign in
             </button>
         );
     };
@@ -722,6 +722,9 @@ const SignupPage = () => {
 
             {authMode === 'signup' && context === 'admin' && (
                 <p>This is your personal Akashic account. Use your own name and an email address you control. You&apos;ll use it to sign in and manage your practice.</p>
+            )}
+            {authMode === 'signup' && patientDoor && context !== 'admin' && (
+                <p>We’ll email you a one-time code to finish signing up. Your phone number and date of birth help us match you to your records.</p>
             )}
             {success && (
                 <>

@@ -19,8 +19,15 @@ import { DECLINED_BY_PRACTICE_LABEL } from "../../../utils/appointmentCancellati
  */
 
 export type UrgentSources = {
-  /** Appointments the practice cancelled or moved. */
-  changedAppointments: Array<{ id: string; when?: string; practiceName?: string; declined?: boolean }>;
+  /** Future cancellations and declined requests that the patient can still act on. */
+  changedAppointments: Array<{
+    id: string;
+    when?: string;
+    practiceName?: string;
+    declined?: boolean;
+    requestedBy?: "patient" | "practice";
+    kind?: "request" | "appointment";
+  }>;
   /** Unpaid invoices that are past their due date, or whose payment attempt failed. */
   troubledInvoices: Array<{ id: string; amountCents: number | undefined; dueDate?: string; failed?: boolean }>;
   /** Unresolved tasks the practice marked urgent. */
@@ -104,21 +111,18 @@ export const deriveUrgentNotice = (
     };
   }
   if (appointment) {
+    const subject = appointment.kind === "request" ? "appointment request" : appointment.kind ?? "booking";
     return {
       id: `appointment-${appointment.id}`,
       trigger: "appointment-changed",
-      title: "Your appointment was changed",
-      detail: appointment.practiceName
-        ? `${appointment.practiceName} cancelled or moved your appointment.`
-        : "Your practice cancelled or moved your appointment.",
+      title: appointment.requestedBy === "practice"
+        ? `${appointment.practiceName || "Your practice"} cancelled your ${subject}`
+        : `Your ${subject} was cancelled`,
       // The instruction is what the patient can DO about it, and rebooking is the only thing the
       // product can offer them here.
       //
       // OPENS THE BOOKING DIALOG rather than naming a route, because the route it used to name is
-      // retired. It is an action and not a `to` for a reason worth keeping: this notice fires ONLY
-      // for an appointment the practice CANCELLED, and only while the patient holds no upcoming
-      // booked one, so there is nothing here to duplicate. That is what makes offering a booking
-      // safe here and not on a live appointment.
+      // retired. The notice appears for a cancellation only while the patient has no upcoming booking or request.
       primaryAction: { label: "Reschedule", opens: "book-appointment" },
     };
   }

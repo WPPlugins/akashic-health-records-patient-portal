@@ -137,14 +137,12 @@ const FeeSchedule = () => {
         }
     };
 
-    // Header + row grid share one column template so the columns line up. The save-action column exists
-    // only for managers (read-only viewers get the 3-column layout with a text price).
-
     const renderRows = (services: HealthcareService[]) => {
         // The per-page save plan: validates each visible row's typed amount and yields the save-worthy
         // entries. Pagination means it only ever sees the current page - which is exactly why save is
         // per-row (a batch button couldn't see edits on other pages).
         const plan = buildFeeScheduleSavePlan(services, edits);
+        const showCategoryType = services.some(service => service.id && categoryTypeLabel(service));
 
         return (
             <div className="ak-card ak-card--panel ak-table-wrap billing-fee-schedule">
@@ -152,7 +150,7 @@ const FeeSchedule = () => {
                 <thead>
                     <tr>
                         <th>Name</th>
-                        <th>Category / type</th>
+                        {showCategoryType && <th>Category / type</th>}
                         <th className="w-80">Pricing</th>
                         {canManageBilling && <th><span className="sr-only">Edit</span></th>}
                     </tr>
@@ -175,7 +173,7 @@ const FeeSchedule = () => {
                         return (
                             <tr key={id}>
                                 <td>{service.name ?? id}</td>
-                                <td className={categoryAndType ? undefined : 'billing-fee-schedule__empty-kind'}>{categoryAndType || '—'}</td>
+                                {showCategoryType && <td className={categoryAndType ? undefined : 'billing-fee-schedule__empty-kind'}>{categoryAndType || '—'}</td>}
                                 <td>
                                 {isOpen ? (
                                     <div className="space-y-1.5">

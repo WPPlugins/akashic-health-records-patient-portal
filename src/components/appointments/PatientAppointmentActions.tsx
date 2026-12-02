@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CalendarX, Car } from "lucide-react";
 import type { Appointment, Location, Organization } from "fhir/r4";
 import { useAppointmentServiceContext } from "../../services";
@@ -13,7 +13,11 @@ import { appointmentFollowUpLines, appointmentVersion } from "../../utils/appoin
 import { settleUnknownWrite, writeOutcomeUnknown } from "../../utils/appointmentWriteOutcome.ts";
 import { isRecordChanged } from "../../utils/recordChanged.ts";
 import { bookingRuleRefusal } from "../../utils/booking/bookingRuleRefusal.ts";
-import { cancelCutoffLine } from "../../utils/booking/cancelCutoff.ts";
+import {
+  cancelCutoffLine, isCancellationCutoff, practiceCancellationPhone, practiceCancellationPolicy,
+  unknownCancellationCutoffLine, type CancellationPolicy,
+} from "../../utils/booking/cancelCutoff.ts";
+import { useViewerScope } from "../../hooks/useViewerScope.ts";
 import { isAwaitingPractice } from "../../utils/appointmentAwaitingPractice.ts";
 import { isSaveRetired, useSaveScope } from "../../utils/saveOperation.ts";
 import "./PatientAppointmentActions.css";
@@ -75,7 +79,7 @@ export interface PatientAppointmentActionsProps {
   locations?: readonly Location[];
   /** Who is cancelling. The staff chart passes "practice"; the patient's own surfaces leave it. */
   canceller?: "patient" | "practice";
-  /** A practice the host already resolved; used for the cancel cutoff only when it owns the appointment. */
+  /** A practice the host already resolved. Its cutoff applies when it owns the visit and includes the setting. */
   practice?: Organization;
   /** Whether this helper can cancel a visit for the person they are acting for. */
   canCancel?: boolean;
@@ -90,14 +94,54 @@ export const PatientAppointmentActions = ({
   canCancel = true,
 }: PatientAppointmentActionsProps) => {
   const { locationsList: practiceLocations } = useFhirLocations({ autoLoad: locations === undefined });
-  // The cutoff is the owning practice's, which can differ from the practice that manages the site. A supplied
-  // practice counts only when it is that owner; otherwise the owner is found in the patient's practices list.
+  // A public profile may omit the cutoff, and a booked patient may not have linked the practice yet.
   const owningPracticeId = appointmentOwningPracticeId(appointment);
   const suppliedOwner = owningPracticeId && practice?.id === owningPracticeId ? practice : undefined;
-  const { organizations: myPractices } = useMyOrganizations({ enabled: canceller === "patient" && !suppliedOwner && Boolean(owningPracticeId) });
-  const owningPractice = suppliedOwner ?? (owningPracticeId ? myPractices.find((candidate) => candidate.id === owningPracticeId) : undefined);
+  const suppliedPolicy = practiceCancellationPolicy(suppliedOwner);
+  const mayCancel = canCancel && patientMayCancel(appointment);
+  const readPractice = canceller === "patient" && mayCancel && !suppliedPolicy && Boolean(owningPracticeId);
+  const { organizations: myPractices, loading: practicesLoading } = useMyOrganizations({ enabled: readPractice });
+  const linkedOwner = readPractice ? myPractices.find((candidate) => candidate.id === owningPracticeId) : undefined;
+  const linkedPolicy = suppliedPolicy ?? practiceCancellationPolicy(linkedOwner);
+  const { updateAppointment, fetchAppointment, fetchAppointmentCancellationPolicy } = useAppointmentServiceContext();
+  const viewer = useViewerScope();
+  const appointmentId = appointment.id;
+  const needsAppointmentPolicy = readPractice && !practicesLoading && !linkedPolicy;
+  // Each fallback cycle gets a new request, even when it returns to the same visit and viewer.
+  const policyRequest = useMemo(() => {
+    if (!needsAppointmentPolicy || !appointmentId || !owningPracticeId) return undefined;
+    return { appointmentId, owningPracticeId, viewer, fetchAppointmentCancellationPolicy };
+  }, [needsAppointmentPolicy, appointmentId, owningPracticeId, viewer, fetchAppointmentCancellationPolicy]);
+  const [policyRead, setPolicyRead] = useState<{ request: NonNullable<typeof policyRequest>; policy?: CancellationPolicy }>();
+  useEffect(() => {
+    if (!policyRequest) return;
+    const { appointmentId, owningPracticeId, fetchAppointmentCancellationPolicy } = policyRequest;
+    const controller = new AbortController();
+    const read = async () => {
+      let policy: CancellationPolicy | undefined;
+      try {
+        const result = await fetchAppointmentCancellationPolicy(appointmentId, controller.signal);
+        if (result?.appointmentId === appointmentId && result.organizationId === owningPracticeId
+            && isCancellationCutoff(result.cancellationCutoffHours)) {
+          policy = {
+            cancellationCutoffHours: result.cancellationCutoffHours,
+            practicePhone: typeof result.practicePhone === "string" ? result.practicePhone : undefined,
+          };
+        }
+      } catch {
+        // The patient can still call the practice when the appointment policy could not be read.
+      }
+      if (!controller.signal.aborted) setPolicyRead({ request: policyRequest, policy });
+    };
+    void read();
+    return () => controller.abort();
+  }, [policyRequest]);
+
+  const settledPolicyRead = policyRead?.request === policyRequest ? policyRead : undefined;
+  const policy = linkedPolicy ?? settledPolicyRead?.policy;
+  const cutoffUnknown = canceller === "patient" && !policy;
+  const cutoffPending = cutoffUnknown && (readPractice && practicesLoading || Boolean(policyRequest && !settledPolicyRead));
   const locationsList = locations ?? practiceLocations;
-  const { updateAppointment, fetchAppointment } = useAppointmentServiceContext();
   const { openBookAppointment } = useBookAppointmentDialog();
   const bookAnother = () => {
     const owner = appointmentOwningPracticeId(appointment);
@@ -138,6 +182,11 @@ export const PatientAppointmentActions = ({
   };
 
   const cancelAppointment = async () => {
+    // Time may have crossed the cutoff while the confirmation was open.
+    if (canceller === "patient" && (cutoffUnknown || cancelCutoffLine(appointment.start, policy, Date.now(), isRequest))) {
+      setConfirmingCancel(false);
+      return;
+    }
     setCancelledRequest(isRequest);
     setCancelling(true);
     setCancelFailed(false);
@@ -196,8 +245,14 @@ export const PatientAppointmentActions = ({
   // has not happened yet and that the patient is not already standing at the desk for. Telling someone
   // to ring about moving a visit they attended last month, or one they have just checked in to, is the
   // same class of wrong as offering them Cancel there.
-  const mayCancel = canCancel && patientMayCancel(appointment);
-  const cutoffLine = canceller === "patient" ? cancelCutoffLine(appointment.start, owningPractice, Date.now(), isRequest) : undefined;
+  const cutoffLine = canceller === "patient" ? cancelCutoffLine(appointment.start, policy, Date.now(), isRequest) : undefined;
+  const cutoffBlocksCancel = cutoffUnknown || Boolean(cutoffLine);
+  const showCancel = mayCancel && !cutoffBlocksCancel && cancelFailed !== "unknown"
+    && cancelFailed !== "changed" && cancelFailed !== "refused" && cancelFollowUps.length === 0;
+
+  useEffect(() => {
+    if (cutoffBlocksCancel) setConfirmingCancel(false);
+  }, [cutoffBlocksCancel]);
 
   return (
     <>
@@ -244,7 +299,7 @@ export const PatientAppointmentActions = ({
             ⚠️ Only where cancelling means something — not on a past visit, and not once the patient
             has arrived, which is a conversation with the front desk rather than a button. */}
         {/* A cancel refused as changed, or not yet known, is not offered again until the visit is opened afresh. */}
-        {mayCancel && !cutoffLine && cancelFailed !== "unknown" && cancelFailed !== "changed" && cancelFailed !== "refused" && cancelFollowUps.length === 0 && (
+        {showCancel && (
           confirmingCancel ? (
             /* NEVER ON THE FIRST CLICK. A cancelled appointment cannot be un-cancelled from here -
  the patient would have to rebook and the slot may be gone. */
@@ -252,6 +307,7 @@ export const PatientAppointmentActions = ({
               {/* NOT `text-black`. The ink scale is four warm steps and pure black is not one of them;
                   `text-foreground` is --ink, the body-copy step, which is what this question is. */}
               <span className="ahr-cancel-confirm-q">{isRequest ? "Cancel this request?" : "Cancel this appointment?"}</span>
+              {canceller === "patient" && <span className="ahr-cancel-note">We will let the practice know.</span>}
               {/* THE TWO ANSWERS TRAVEL TOGETHER. They are one either/or, and on a 390px portal the
                   question plus the red button fill the row on their own - so `flex-wrap` broke the
                   pair and left "Keep it" stranded on a line of its own, below and apart from the
@@ -302,7 +358,7 @@ export const PatientAppointmentActions = ({
           )
         )}
 
-        {directions && !confirmingCancel && (
+        {directions && (!confirmingCancel || !showCancel) && (
           // A LINK, not an integration - no API, no key, nothing to wrap behind our own endpoint.
           <a
             className="btn btn-blue-ghost-sm"
@@ -320,11 +376,12 @@ export const PatientAppointmentActions = ({
           narrows what a patient can do, so an unexplained absence would leave them to work out on
           their own that the only route left is the practice. Cancel standing alone with nothing said
           is the hand-rolled-empty-state defect wearing a different hat. */}
-      {mayCancel && (
+      {cutoffPending && mayCancel && <p role="status" className="ahr-cancel-note">Checking the practice’s cancellation cutoff…</p>}
+      {!cutoffPending && mayCancel && (
         <p className="ahr-cancel-note">
           {canceller === "practice"
             ? "Cancelling here records the practice as cancelling it."
-            : cutoffLine ?? (
+            : cutoffUnknown ? unknownCancellationCutoffLine(practiceCancellationPhone(suppliedOwner ?? linkedOwner), isRequest) : cutoffLine ?? (
               <>
                 {isRequest
                   ? "Need a different time? Cancel this request, then make a new one."

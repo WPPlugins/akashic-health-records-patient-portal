@@ -8,6 +8,8 @@
 // different facts, and the to-do wording made the second look like the first.)
 
 import type { Coding, PractitionerRole } from 'fhir/r4';
+import { holdsClinicianSeat } from './clinicianEnabled';
+import { heldPractitionerRoles } from './heldPractitionerRoles';
 
 // ---------------------------------------------------------------------------
 // System URLs
@@ -211,7 +213,7 @@ export const BUILT_IN_WORKSPACE_OPTIONS: StaffWorkspaceOption[] = [
     {
         name: 'Platform Manager',
         key: 'PlatformManagers',
-        description: 'Platform-level workspace for shared content and platform operations.',
+        description: 'Manage practice forms and shared content.',
     },
     {
         name: 'Staff tools',
@@ -1325,6 +1327,18 @@ export const getPractitionerRoleWorkspaces = (
     return fallbackWorkspace ? [fallbackWorkspace] : [];
 };
 
+/** The desk role without a clinical role at the same practice. */
+export const isDeskOnlyAt = (
+    roles: readonly PractitionerRole[],
+    organizationId: string,
+    groupOf: (role: PractitionerRole) => string | undefined,
+): boolean => {
+    const here = roles
+        .filter((role) => role.active !== false && role.organization?.reference === `Organization/${organizationId}`)
+        .flatMap((role) => getPractitionerRoleWorkspaces(role, groupOf(role)));
+    return here.includes(STAFF_WORKSPACES.RECEPTIONIST) && !here.includes(STAFF_WORKSPACES.PRACTITIONER);
+};
+
 /**
  * Does this person hold a LIVE clinical role at this organization - i.e. can a patient visit be theirs?
  *
@@ -1342,6 +1356,13 @@ export const holdsClinicalRole = (roles: readonly PractitionerRole[] = []): bool
         (role) => role.active !== false
             && getPractitionerRoleWorkspaces(role).includes(STAFF_WORKSPACES.PRACTITIONER),
     );
+
+/** An existing clinician rules out a first-clinician claim, even before a seat is assigned. */
+export const rosterHasClinician = (practitioners: readonly { roles: readonly PractitionerRole[] }[]): boolean =>
+    practitioners.some(({ roles }) => {
+        const held = heldPractitionerRoles(roles);
+        return holdsClinicalRole(held) || holdsClinicianSeat(held);
+    });
 
 export const getPractitionerRoleDefaultWorkspace = (
     practitionerRole?: PractitionerRole,

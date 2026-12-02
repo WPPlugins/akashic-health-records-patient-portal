@@ -78,7 +78,7 @@ export interface EncounterNoteDraftApi {
     }) => Promise<NoteDraftSaveOutcome>;
     /** Only after a CONFIRMED commit - there is nothing behind a clinician's own writing to restore it from. */
     /** `transport`: the note save this cleanup follows, so a cleanup it no longer owns is never sent. */
-    deleteNoteDraft: (patientId: string, encounterId: string, transport?: SaveTransport) => Promise<void>;
+    deleteNoteDraft: (patientId: string, encounterId: string, transport?: SaveTransport, observed?: Pick<EncounterNoteDraft, 'version' | 'updatedAtMs'>) => Promise<void>;
     /**
      * Which of MY notes are unfinished.
      *
@@ -179,10 +179,18 @@ export const EncounterNoteDraftProvider = ({ children }: { children: ReactNode }
         }
     }, [get]);
 
-    const deleteNoteDraft = useCallback(async (patientId: string, encounterId: string, transport?: SaveTransport): Promise<void> => {
+    const deleteNoteDraft = useCallback(async (patientId: string, encounterId: string, transport?: SaveTransport,
+        observed?: Pick<EncounterNoteDraft, 'version' | 'updatedAtMs'>): Promise<void> => {
+        const query = new URLSearchParams({ encounter: encounterId });
+        if (observed) {
+            query.set('draftPatient', patientId);
+            query.set('draftVersion', String(observed.version));
+            query.set('draftUpdatedAt', String(observed.updatedAtMs));
+        } else {
+            query.set('patient', patientId);
+        }
         await del(
-            `${API_URL}/encounter-note-draft?patient=${encodeURIComponent(patientId)}`
-            + `&encounter=${encodeURIComponent(encounterId)}`,
+            `${API_URL}/encounter-note-draft?${query}`,
             { ...transport },
         );
     }, [del]);

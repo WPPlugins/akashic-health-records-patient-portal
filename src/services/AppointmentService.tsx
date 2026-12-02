@@ -15,8 +15,8 @@ import { fetchAllBundlePages } from '../utils/fetchAllBundlePages';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
-import { compareVersions, holdWrite, markSearchStarted, overlayHeld, overlayHeldBundle, sameViewerSince, startSearch, startWrite, writtenSince } from '../utils/writeThroughHold';
-import { isAsOfIncomplete, isServedAtCutoff } from '../utils/searchTruncation';
+import { compareVersions, holdWrite, markSearchStarted, overlayHeld, overlayHeldBundle, reconcileAppointmentBundle, reconcileAppointmentRows, sameViewerSince, startSearch, startWrite, writtenSince } from '../utils/writeThroughHold';
+import { isAsOfIncomplete, isCutoffBound, isServedAtCutoff } from '../utils/searchTruncation';
 import { appointmentInQuery } from '../utils/appointmentHoldScope';
 import { usePatientServiceContext } from './PatientService.tsx';
 import { useFollowAppointmentChanges } from './useFollowAppointmentChanges';
@@ -24,6 +24,7 @@ import { ifMatch } from '../utils/recordChanged';
 import { knownVisitRecordsHeader, visitScopeOf } from '../utils/knownVisitRecords';
 import { APPOINTMENT_FOLLOW_UP_HEADER, asAppointmentChanged, parseAppointmentFollowUps, visitEncounterOutcomeOf, withVisitEncounterOutcome } from '../utils/appointmentVersion';
 import type { SaveTransport } from '../utils/saveOperation';
+import type { AppointmentCancellationPolicy } from '../utils/booking/cancelCutoff';
 import { BOOKING_OPERATION_HEADER, BookingUnconfirmedError, isBookingUnconfirmedAnswer, type BookingCheck } from '../utils/booking/bookingOperation';
 import type {
     MyVisitInvitation,
@@ -179,6 +180,7 @@ export const useAppointmentService = () => {
     const fetchAppointments = useCallback(async (
         patient: Patient, start?: string, end?: string, organizationId?: string, transport?: SaveTransport,
     ): Promise<Bundle<Appointment>> => {
+        const started = startSearch();
         const searched = await fetchAllPagesAsBundle<Appointment>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -197,7 +199,7 @@ export const useAppointmentService = () => {
 
             return get<Bundle<Appointment>>(`${API_URL}/Appointment?${params.toString()}`, { organizationId, ...(transport ?? {}) });
         });
-        return overlayHeldBundle('Appointment', searched, (appointment) =>
+        return overlayHeldBundle('Appointment', markSearchStarted(searched, started), (appointment) =>
             appointmentInQuery(appointment, { patientId: patient.id, organizationId, start, end })) as Bundle<Appointment>;
     }, [get]);
 
@@ -253,6 +255,7 @@ export const useAppointmentService = () => {
     // practice's day, or a probe at `_count=1`, both exceed it. A bigger `_count` moves the cliff.
     // The page size is UNCHANGED at 100 unless probe is set.
     const fetchTodaysAppointmentsForOrg = useCallback(async (startISO: string, endISO: string): Promise<Bundle<Appointment>> => {
+        const started = startSearch();
         const searched = await fetchAllPagesAsBundle<Appointment>((pageParam) => {
             const params = new URLSearchParams();
             params.append('_count', searchPageSize('100'));
@@ -262,7 +265,7 @@ export const useAppointmentService = () => {
 
             return get<Bundle<Appointment>>(`${API_URL}/Appointment?${params.toString()}`);
         });
-        return overlayHeldBundle('Appointment', searched, (appointment) =>
+        return overlayHeldBundle('Appointment', markSearchStarted(searched, started), (appointment) =>
             appointmentInQuery(appointment, { start: startISO, end: endISO })) as Bundle<Appointment>;
     }, [get]);
 
@@ -293,9 +296,10 @@ export const useAppointmentService = () => {
         startISO: string,
         endISO: string,
         asSearched = false,
-    ): Promise<{ appointments: Appointment[]; truncated: boolean }> => {
+    ): Promise<{ appointments: Appointment[]; truncated: boolean; cutoff?: true }> => {
         const started = startSearch();
-        const { resources, truncated } = await fetchAllBundlePages<Appointment>((pageParam) => {
+        let cutoff = false;
+        const { resources, truncated } = await fetchAllBundlePages<Appointment>(async (pageParam) => {
             const params = new URLSearchParams();
             // - unchanged at 100 unless a probe is set. This one is the CONTROL for that
             // probe: it DOES follow `link[next]`, so a small page size must still yield every appointment.
@@ -307,13 +311,16 @@ export const useAppointmentService = () => {
             params.append('date', `le${endISO}`);
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Appointment>>(`${API_URL}/Appointment?${params.toString()}`);
+            const page = await get<Bundle<Appointment>>(`${API_URL}/Appointment?${params.toString()}`);
+            cutoff ||= isCutoffBound(page);
+            return page;
         });
 
         if (!sameViewerSince(started)) return { appointments: [], truncated };
+        const belongs = (appointment: Appointment) => appointmentInQuery(appointment, { start: startISO, end: endISO });
+        if (cutoff) return { appointments: reconcileAppointmentRows(resources, belongs, true), truncated, cutoff: true };
         if (asSearched) return { appointments: resources, truncated };
-        const appointments = overlayHeld('Appointment', resources, (appointment) =>
-            appointmentInQuery(appointment, { start: startISO, end: endISO }), Date.now(), !truncated, started);
+        const appointments = overlayHeld('Appointment', resources, belongs, Date.now(), !truncated, started);
         return { appointments, truncated };
     }, [get]);
 
@@ -369,6 +376,7 @@ export const useAppointmentService = () => {
  */
     const fetchAppointmentsWithPolling = useCallback(async (patient: Patient, forceReload = false, transport?: SaveTransport): Promise<Bundle<Appointment>> => {
         const now = Date.now();
+        const belongs = (appointment: Appointment) => appointmentInQuery(appointment, { patientId: patient.id });
         const cacheAge = now - lastFetchTimeRef.current;
         const cacheFresh = cacheAge < 5 * 60 * 1000;
 
@@ -381,7 +389,7 @@ export const useAppointmentService = () => {
         // Reading it made the cache miss on lists it was holding, and - in the narrow window where the
         // closure held a real bundle and state had moved on - answer with the older of the two.
         if (!forceReload && !shouldReload && !writtenSince('Appointment', lastFetchTimeRef.current) && appointmentsBundleRef.current && cacheFresh && cacheOwner.isCurrentFor(patient.id)) {
-            return appointmentsBundleRef.current;
+            return reconcileAppointmentBundle(appointmentsBundleRef.current, belongs);
         }
 
         // One read; what this viewer just wrote is laid over it by the shared hold, so nothing waits on the index.
@@ -394,6 +402,8 @@ export const useAppointmentService = () => {
             throw failure;
         }
         if (!cacheOwner.publishes(operation)) return cacheOwner.answerFor(operation, bundle);
+        // A broadcast may have advanced the visit since the search was overlaid.
+        bundle = reconcileAppointmentBundle(bundle, belongs);
         appointmentsBundleRef.current = bundle;
         setAppointmentsFailedFor(undefined);
         setAppointmentsBundle(bundle);
@@ -421,6 +431,10 @@ export const useAppointmentService = () => {
 
         return get<Appointment>(`${API_URL}/Appointment/${id}`, { ...(transport ?? {}) });
     }, [get, appointmentsList]);
+
+    const fetchAppointmentCancellationPolicy = useCallback((id: string, signal: AbortSignal): Promise<AppointmentCancellationPolicy> =>
+        get<AppointmentCancellationPolicy>(`${API_URL}/Appointment/${encodeURIComponent(id)}?view=cancellation-policy`, { signal }),
+    [get]);
 
     const fetchAppointmentHistory = useCallback(async (id: string): Promise<Bundle<Appointment>> => {
         return get<Bundle<Appointment>>(`${API_URL}/Appointment/${id}/_history`);
@@ -555,7 +569,8 @@ export const useAppointmentService = () => {
         // The saved cancellation can update an existing row while the full list refreshes.
         if (saved?.status === 'cancelled' && saved.id && saved.id === appointment.id && patientId
             && sameViewerSince(startedIn) && cacheOwner.isFor(patientId) && appointmentInQuery(saved, { patientId })
-            && currentBundle?.entry && !isServedAtCutoff(currentBundle) && !isAsOfIncomplete(currentBundle)) {
+            && currentBundle?.entry && !isServedAtCutoff(currentBundle) && !isAsOfIncomplete(currentBundle)
+            && reconcileAppointmentRows([saved], (item) => appointmentInQuery(item, { patientId }))[0] === saved) {
             const withCancellation = (current: Appointment) => {
                 if (current.id !== saved.id) return current;
                 const order = compareVersions(saved, current);
@@ -939,6 +954,7 @@ export const useAppointmentService = () => {
         fetchAppointmentsForActors,
         fetchAppointmentsWithPolling,
         fetchAppointment,
+        fetchAppointmentCancellationPolicy,
         fetchAppointmentHistory,
         createAppointment,
         checkBookingOperation,

@@ -8,7 +8,7 @@ import { useAppointmentClinicians } from "../../../hooks/useAppointmentClinician
 import { useBookAppointmentDialog } from "../../../components/BookAppointmentDialog/BookAppointmentDialogProvider.tsx";
 import { Skeleton } from "../../../components/ui/skeleton";
 import { resolveAppointmentPractitionerLabel } from "../../../utils/appointmentParticipants.ts";
-import { categorizePatientAppointments } from "../../../utils/patientAppointmentCategorization.ts";
+import { categorizePatientAppointments, type VisitOf } from "../../../utils/patientAppointmentCategorization.ts";
 import { appointmentLocationId, formatLocationAddress } from "../../../utils/appointmentDirections.ts";
 import { viewerZoneLabelFor } from "../../../utils/practiceTimezone";
 import { useAppointmentPractices } from "../../../hooks/useAppointmentPractices";
@@ -68,18 +68,20 @@ const BookHere = ({ name, onBook }: { name?: string; onBook: () => void }) => (
 const requestedAt = (appointment: Appointment) =>
   Date.parse(appointment.created ?? appointment.meta?.lastUpdated ?? "") || 0;
 
-export const NextAppointment = () => {
+export const NextAppointment = ({ appointments, visitOf }: { appointments?: ReturnType<typeof useFhirAppointments>; visitOf?: VisitOf } = {}) => {
   const navigate = useNavigate();
   const { openBookAppointment } = useBookAppointmentDialog();
-  const { loading, error, answered, listIsThisPatients, loadAppointments, appointmentsList } = useFhirAppointments();
+  const ownAppointments = useFhirAppointments({ autoLoad: !appointments });
+  const { loading, error, answered, listIsThisPatients, loadAppointments, appointmentsList } = appointments ?? ownAppointments;
   const { locationsList } = useFhirLocations();
   const portal = useOptionalAuthServiceContext()?.wpOrganization?.current;
   const here = isOrglessPatientsHost() ? undefined : portal;
   // A visit already finished is not the next one, even before its booking is closed.
-  const visitOf = useVisitLookup(listIsThisPatients ? appointmentsList ?? [] : []);
+  const ownVisitOf = useVisitLookup(!visitOf && listIsThisPatients ? appointmentsList ?? [] : []);
+  const readVisit = visitOf ?? ownVisitOf;
   const upcoming = useMemo(
-    () => (listIsThisPatients ? categorizePatientAppointments(appointmentsList ?? [], undefined, visitOf).upcoming : []),
-    [appointmentsList, listIsThisPatients, visitOf],
+    () => (listIsThisPatients ? categorizePatientAppointments(appointmentsList ?? [], undefined, readVisit).upcoming : []),
+    [appointmentsList, listIsThisPatients, readVisit],
   );
   const { practitioners: practitionersList, legacyClinicians } = useAppointmentClinicians(upcoming, locationsList ?? []);
   // A visit at another practice is shown, and booking here stays one tap away beside it.

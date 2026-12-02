@@ -119,6 +119,8 @@ export interface TeamMembership {
     /** Names one outside invitation; a resend or a fresh invite to the same address is another. */
     invitationGeneration?: string;
     inviteOrigin?: 'external' | 'native' | 'share';
+    /** The authorization bound to a membership created by a share code. */
+    shareDocumentHash?: string;
     /** Server-owned: replaced on every write of the row. */
     rowRevision?: string;
 }
@@ -172,7 +174,8 @@ export interface CollaborationTeam {
     activationGeneration?: number;
     lifecycleCleanupOwed?: boolean;
     lastDecision?: { id: string; action: 'rename' | 'withdraw' | 'rejoin' | 'dissolve' | 'reactivate';
-        basis: number; name?: string; cleanup: 'complete' | 'owed' };
+        basis: number; name?: string; cleanup: 'complete' | 'owed'; startedAt?: string };
+    firstDissolvedAt?: string;
     createdByOrganizationId?: string | null;
     createdAt: string;
     updatedAt: string;
@@ -180,6 +183,8 @@ export interface CollaborationTeam {
     members?: TeamMembership[];
     /** On the owner's read only: members the team removed, when, and by whom (null when not recorded). */
     removedMembers?: RemovedTeamMember[];
+    /** The original share's end, retained across a membership replacement. */
+    shareAccessEnd?: { memberRef: string; documentHash: string; consentId?: string; endedAt: string };
 }
 
 export interface RemovedTeamMember {
@@ -187,6 +192,8 @@ export interface RemovedTeamMember {
     memberClass: MemberClass;
     removedAt: string;
     removedByRef: string | null;
+    inviteOrigin?: TeamMembership['inviteOrigin'];
+    createdAt?: string;
     /** The name the server resolved, when it could; absent means unresolved. */
     displayName?: string;
 }

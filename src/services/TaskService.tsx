@@ -65,6 +65,8 @@ import { searchPageSize } from '../utils/pageSizeOverride';
 import { useCacheOwner } from '../utils/cacheOwner';
 import { mayMissRecentWrite } from '../utils/recentWritesUnresolved';
 import { customTaskCodeText } from '../utils/customTaskEdit';
+import { appointmentOwningPracticeId } from '../utils/appointmentPractice';
+import { createdAtOrganizationReference } from '../utils/createdAtOrganization';
 
 const API_URL = environment.fhirBaseApi;
 // Answering a measurement writes a READING as well as closing the task, and a reading is not a task -
@@ -420,11 +422,7 @@ export const awaitsUnresolvedNextAppointment = (task: Task, resolvedAppointment?
  * This does NOT change how the appointment is resolved. moved that from a frozen date to an
  * intent resolved on read, and that is correct.
  *
- * A KNOWN LIMIT, stated rather than hidden: an appointment whose start has passed reads *"This visit"*
- * even if it finished some time ago. That is reachable only through `resolveTaskAppointment`'s
- * due-date-match branch, which - unlike its soonest-upcoming branch - applies no future filter. Two labels
- * is what the observed defect needs; a third for *"the visit it was due at has been and gone"* is a
- * separate sentence, and inventing it here would put a third phrasing of one fact on the same screen.
+ * A visit already under way or a retained historical obligation reads "This visit" with its date and time.
  */
 export const getAppointmentDueLabel = (
     dueMode: CustomTaskDueMode | undefined,
@@ -761,14 +759,18 @@ const findAppointmentMatchingTaskDueDate = (
  * "soonest upcoming appointment" tasks that were created before an
  * appointment existed and legacy appointment tasks that only retained a due date.
  */
+const taskAssigningPracticeId = (task: Task): string | undefined =>
+    task.owner?.reference?.match(/^Organization\/([^/]+)$/)?.[1]
+    ?? createdAtOrganizationReference(task)?.reference?.match(/^Organization\/([^/]+)$/)?.[1];
+
 /**
- * Whether a task with no visit of its own is matched to the soonest upcoming one. Only then does finding
- * none mean none is booked; a task naming a visit, or a legacy task, was never looked up that way.
+ * Whether a task with no visit of its own is matched to the soonest upcoming one. A custom task's
+ * assigning practice must be known before the appointment list can answer whether a visit is booked there.
  */
 export const followsSoonestUpcomingAppointment = (task: Task): boolean => {
     if (getTaskAppointmentId(task)) return false;
     const kind = getAkashicTaskKind(task);
-    return (kind === 'custom' && getCustomTaskDueMode(task) === 'next-appointment') ||
+    return (kind === 'custom' && getCustomTaskDueMode(task) === 'next-appointment' && Boolean(taskAssigningPracticeId(task))) ||
         (kind === 'questionnaire' && getTaskDueTimestamp(task) === undefined);
 };
 
@@ -785,7 +787,15 @@ export const resolveTaskAppointment = (
 
     const kind = getAkashicTaskKind(task);
     const dueMode = kind === 'custom' ? getCustomTaskDueMode(task) : undefined;
-    const dueDateAppointment = findAppointmentMatchingTaskDueDate(task, appointments);
+    const assigningPractice = dueMode === 'next-appointment' ? taskAssigningPracticeId(task) : undefined;
+    // Without a recorded practice, a next-visit task can only use the explicit link handled above.
+    if (dueMode === 'next-appointment' && !assigningPractice) return undefined;
+
+    // The patient's list spans practices. Both time-based inferences use the recorded visit owner.
+    const candidates = assigningPractice
+        ? appointments.filter(appointment => appointmentOwningPracticeId(appointment) === assigningPractice)
+        : appointments;
+    const dueDateAppointment = findAppointmentMatchingTaskDueDate(task, candidates);
 
     if (
         dueDateAppointment &&
@@ -806,7 +816,11 @@ export const resolveTaskAppointment = (
         return undefined;
     }
 
-    return appointments
+    // A floating custom task is assigned for a visit still ahead at creation. A recent check-in
+    // can keep an existing task due now, but it cannot make a newly assigned task due in the past.
+    const authoredAt = dueMode === 'next-appointment' ? Date.parse(task.authoredOn ?? '') : NaN;
+    const earliestStart = Number.isFinite(authoredAt) ? authoredAt : Number.NEGATIVE_INFINITY;
+    return candidates
         .filter(appointment => TASK_APPOINTMENT_STATUSES.has(appointment.status))
         .map(appointment => ({
             appointment,
@@ -814,7 +828,7 @@ export const resolveTaskAppointment = (
         }))
         .filter(
             (candidate): candidate is { appointment: Appointment; startTimestamp: number } =>
-                candidate.startTimestamp !== undefined &&
+                candidate.startTimestamp !== undefined && candidate.startTimestamp >= earliestStart &&
                 (candidate.startTimestamp >= nowTimestamp || (UNDERWAY_APPOINTMENT_STATUSES.has(candidate.appointment.status)
                     && nowTimestamp - candidate.startTimestamp < UNDERWAY_LIMIT_MS))
         )

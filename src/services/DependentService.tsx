@@ -60,7 +60,7 @@ export interface CreateDependentInput {
 export type CreateDependentResult = GuardianProducerAnswer;
 
 export type ActivateChildResult = ActivationAnswer;
-export interface ActivationTransport extends StaffGuardianTransport { check?: boolean; claimId?: string }
+export interface ActivationTransport extends StaffGuardianTransport { check?: boolean; claimId?: string; guardianLinkId?: string }
 
 /** - the other adult being invited to co-guard this child. The relationship values are
  * the three the server accepts; anything else is a 400 there, so the UI offers exactly these. */
@@ -71,6 +71,7 @@ export interface CoGuardianInvitee {
     firstname: string;
     lastname: string;
     relationship: CoGuardianRelationship;
+    guardianLinkId?: string;
     /** This request's own id: the same id sent again finishes the same invitation, never a second one. */
     requestId: string;
 }
@@ -141,10 +142,13 @@ export const useDependentService = () => {
                 return Promise.reject(new Error("The child's email address is required"));
             }
 
-            const { check = false, claimId, ...transport } = options;
+            const { check = false, claimId, guardianLinkId, ...transport } = options;
             if (claimId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(claimId)) throw new Error('The activation reference is invalid');
             const response = await fetchWithAuth(`${environment.fhirGuardianshipApi}/Patient/${encodeURIComponent(childId)}/activate`, {
-                ...transport, method: 'POST', body: JSON.stringify({ email: trimmedEmail, ...(check ? { check: true } : {}), ...(claimId ? { claimId } : {}) }),
+                ...transport, method: 'POST', body: JSON.stringify({
+                    email: trimmedEmail, ...(check ? { check: true } : {}), ...(claimId ? { claimId } : {}),
+                    ...(guardianLinkId ? { guardianLinkId } : {}),
+                }),
                 headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
             });
             transport.admit?.();
@@ -185,7 +189,8 @@ export const useDependentService = () => {
 
             return post<CoGuardianInviteResult>(
                 `${environment.fhirGuardianshipApi}/Patient/${childId}/co-guardian`,
-                { email, firstname, lastname, relationship: invitee.relationship, requestId: invitee.requestId },
+                { email, firstname, lastname, relationship: invitee.relationship, requestId: invitee.requestId,
+                    ...(invitee.guardianLinkId ? { guardianLinkId: invitee.guardianLinkId } : {}) },
                 transport ?? {},
             );
         },

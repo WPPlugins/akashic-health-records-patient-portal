@@ -220,13 +220,11 @@ export const useCommunicationManager = (
         }
     }, [currentUser, communicationAllowed, initializeCommunicationData, errorMessage, isInitialized]);
 
-    // Opening the surface reads the list again. It is read once per sign-in otherwise, and a desk that
-    // left Messages missed the front-desk ping: back on the page, the Inbox served the list from sign-in.
-    // Only when it was ALREADY read as this surface opened; a first read is the load below, not a second.
-    const openedOnALoadedList = useRef(isInitialized);
+    // Opening Messages requests a fresh inbox, including when a dashboard preload is still running.
+    const openedOnAnExistingLoad = useRef(isInitialized || isInitializing);
     const rereadOnThisOpening = useRef(false);
     useEffect(() => {
-        if (!rereadOnOpen || !openedOnALoadedList.current || rereadOnThisOpening.current) return;
+        if (!rereadOnOpen || !openedOnAnExistingLoad.current || rereadOnThisOpening.current) return;
         if (!currentUser?.fhir || !communicationAllowed) return;
         rereadOnThisOpening.current = true;
         void loadCommunicationData(true);
@@ -255,7 +253,7 @@ export const useCommunicationManager = (
         if (isInitializing) return;
 
         if (!isInitialized || forceReload) {
-            loadCommunicationData();
+            loadCommunicationData(rereadOnOpen && !isInitialized);
         }
     }, [
         autoLoad,
@@ -269,6 +267,7 @@ export const useCommunicationManager = (
         // A new identity, practice or lifetime is a new run to start, even if neither flag changed value.
         listingRunKey,
         forceReload,
+        rereadOnOpen,
         loadCommunicationData
     ]);
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Encounter } from 'fhir/r4';
+import type { Encounter, Patient } from 'fhir/r4';
 import { useAuthServiceContext, useEncounterServiceContext, useFhirServiceContext } from '../../../services';
 import { usePatientNamesByIds } from '../../../hooks/useAppointmentPatientNames';
 import type { QueueItem } from './encounterLifecycle';
@@ -25,7 +25,7 @@ export interface OpenVisits {
     refresh: () => void;
 }
 
-export const useOpenVisits = (now: Date, refreshToken?: unknown): OpenVisits => {
+export const useOpenVisits = (now: Date, refreshToken?: unknown, readPatient?: (id: string) => Promise<Patient>, enabled = true): OpenVisits => {
     const { currentUser } = useAuthServiceContext();
     const { fetchMyOpenEncounters } = useEncounterServiceContext();
     const { unpackBundle } = useFhirServiceContext();
@@ -37,6 +37,7 @@ export const useOpenVisits = (now: Date, refreshToken?: unknown): OpenVisits => 
     const practitionerId = currentUser?.fhir?.resourceType === 'Practitioner' ? currentUser.fhir.id : undefined;
 
     useEffect(() => {
+        if (!enabled) return;
         if (!practitionerId) {
             setEncounters([]);
             return;
@@ -61,14 +62,14 @@ export const useOpenVisits = (now: Date, refreshToken?: unknown): OpenVisits => 
         })();
 
         return () => { cancelled = true; };
-    }, [practitionerId, fetchMyOpenEncounters, unpackBundle, tick, refreshToken]);
+    }, [enabled, practitionerId, fetchMyOpenEncounters, unpackBundle, tick, refreshToken]);
 
     // The names come from the shared resolver every other surface uses - never a bare id in front of a
     // clinician, and never a second way of turning a patient id into a person.
-    const patientIds = encounters
+    const patientIds = (enabled ? encounters : [])
         .map((encounter) => encounter.subject?.reference?.split('/').pop())
         .filter((id): id is string => Boolean(id));
-    const patientNames = usePatientNamesByIds(patientIds);
+    const patientNames = usePatientNamesByIds(patientIds, readPatient);
     // The resolver's own shape: an empty string means "resolved, and the record carries no usable name",
     // which must stay distinct from "not looked up yet" rather than both collapsing to a blank row.
     const namesById: Record<string, string | undefined> = Object.fromEntries(

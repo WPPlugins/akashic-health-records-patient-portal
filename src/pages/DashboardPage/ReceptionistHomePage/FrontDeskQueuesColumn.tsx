@@ -203,7 +203,7 @@ export const FrontDeskQueuesColumn = ({
       />
 
       <Section
-        label="Scheduled today"
+        label="Still to come today"
         tone="scheduled"
         count={queues.stillToCome.length}
         capRows={caps.stillToCome}
@@ -211,7 +211,7 @@ export const FrontDeskQueuesColumn = ({
         now={now}
         onOpen={onOpen}
         photoFor={photoFor}
-        emptyLine={queues.visitedToday ? 'No visits in this list' : 'Nobody is scheduled for today yet'}
+        emptyLine={queues.visitedToday ? 'No visits scheduled for later today' : 'No visits scheduled today'}
         countsRead={countsRead}
         loading={loading}
         trailing={

@@ -188,14 +188,34 @@ export const cancellationExplanation = (appointment: Appointment): string => {
   return (wasDeclinedByPractice(appointment) ? "Request declined" : "Cancelled") + (reason ? ": " + reason : "");
 };
 
-/**
- * Did this cancellation come from the patient's own act - their Cancel, or their refusal of an
- * agreement? The patient was there when it happened, so nothing should tell them the practice did it.
- */
-export const wasCancelledByThePatientsOwnAnswer = (appointment: Appointment | undefined): boolean =>
-  (appointment?.cancelationReason?.coding ?? []).some(
-    (coding) => (coding.system === HL7_CANCELLATION_REASON_SYSTEM && coding.code === PATIENT_CANCELLED)
-      || (coding.system === AKASHIC_CANCELLATION_REASON_SYSTEM && coding.code === REFUSED_CONSENT),
+const STAFF_CANCELLATION = "https://akashichealthrecords.com/fhir/StructureDefinition/staff-appointment-cancellation";
+
+export const staffCancellationKind = (appointment: Appointment): "request" | "appointment" | undefined => {
+  const kind = appointment.extension?.find(({ url }) => url === STAFF_CANCELLATION)?.valueCode;
+  return kind === "request" || kind === "appointment" ? kind : undefined;
+};
+
+/** Who asked to cancel, according to the saved reason. */
+export const cancellationRequestedBy = (appointment: Appointment): "patient" | "practice" | undefined => {
+  const reason = appointment.cancelationReason?.coding?.find(({ system, code }) =>
+    system === HL7_CANCELLATION_REASON_SYSTEM && (code === PATIENT_CANCELLED || code === PRACTICE_CANCELLED),
+  );
+  if (reason?.code === PATIENT_CANCELLED) return "patient";
+  if (reason?.code === PRACTICE_CANCELLED) return "practice";
+};
+
+// The consent flow also records a patient reason, with these displays identifying why the booking ended.
+const CONSENT_CANCELLATION_DISPLAYS = new Set([
+  "Patient declined the agreements required for care",
+  "Patient withdrew the agreements required for care",
+]);
+
+export const wasCancelledForConsent = (appointment: Appointment): boolean =>
+  (appointment.cancelationReason?.coding ?? []).some(
+    ({ system, code, display }) =>
+      (system === AKASHIC_CANCELLATION_REASON_SYSTEM && code === REFUSED_CONSENT)
+      || (system === HL7_CANCELLATION_REASON_SYSTEM && code === PATIENT_CANCELLED
+        && CONSENT_CANCELLATION_DISPLAYS.has(display ?? "")),
   );
 
 export const cancelledForRefusedConsent = (appointment: Appointment): Appointment => ({

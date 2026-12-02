@@ -296,7 +296,7 @@ interface BillingContextValue {
     billingLimitError: BillingLimitError | null;
     setBillingLimitError: (error: BillingLimitError | null) => void;
     /** `deadline` is absolute (epoch ms): past it the read is neither sent nor published, whether or not a timer ran. */
-    refreshBilling: (options?: { seatChanged?: boolean; signal?: AbortSignal; deadline?: number }) => Promise<BillingReadOutcome>;
+    refreshBilling: (options?: BillingReadOptions) => Promise<BillingReadOutcome>;
     /** The owner the published values belong to; compare an outcome's owner with it before acting on it. */
     billingOwner: BillingReadOwner;
     /** True while the clinician count is still behind a seat change this session just made. */
@@ -350,10 +350,14 @@ export function emitBillingPaymentComplete(upgradeTarget: string, seatRoleId?: s
 
 const BillingContext = createContext<BillingContextValue | undefined>(undefined);
 
-export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+type BillingReadOptions = { seatChanged?: boolean; signal?: AbortSignal; deadline?: number; background?: boolean };
+
+export const BillingProvider: React.FC<{ children: React.ReactNode; deferInitialRead?: boolean }> = ({ children, deferInitialRead = false }) => {
     const { get } = useHttpService();
     const { isLoggedIn, userRole, USER_ROLES, currentOrganization, actingAs, currentUser, actingAsSessionRef } = useAuthServiceContext();
     const practiceId = currentOrganization?.id;
+    const deferBackgroundRead = useRef(deferInitialRead);
+    deferBackgroundRead.current = deferInitialRead;
     const [entitlements, setEntitlements] = useState<BillingEntitlements | null>(null);
     const [entitlementsUnavailable, setEntitlementsUnavailable] = useState<EntitlementsUnavailable>(null);
     const [baseLimits, setBaseLimits] = useState<BaseLimits | null>(null);
@@ -494,7 +498,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setSeatStanding(null);
     }, []);
 
-    const refreshBilling = useCallback(async (options?: { seatChanged?: boolean; signal?: AbortSignal; deadline?: number }): Promise<BillingReadOutcome> => {
+    const refreshBilling = useCallback(async (options?: BillingReadOptions): Promise<BillingReadOutcome> => {
         // The owner this callback was made for. A callback kept from an ended owner starts nothing and changes nothing.
         const owner = billingOwner;
         const own = lifetime;
@@ -502,6 +506,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         // The session is the one the owner was opened in, not whatever the ref holds when this runs.
         const live = () => !own.ended.signal.aborted && lifetimeRef.current === own
             && actingAsSessionRef?.current === own.session && !options?.signal?.aborted
+            && !(options?.background && deferBackgroundRead.current)
             && !(options?.deadline !== undefined && Date.now() >= options.deadline);
         if (!live()) return retired;
         const read = ++readSequenceRef.current;
@@ -741,7 +746,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
  */
     useEffect(() => {
         if (isLoggedIn && userRole) {
-            void refreshBilling();
+            if (!deferInitialRead) void refreshBilling();
             return;
         }
 
@@ -755,7 +760,7 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
             setPublishedFor(ownerGeneration);
             setBillingChecked(true);
         }
-    }, [isLoggedIn, userRole, refreshBilling, clearPublished, ownerGeneration]);
+    }, [deferInitialRead, isLoggedIn, userRole, refreshBilling, clearPublished, ownerGeneration]);
 
     // Only what was published for the current owner is delivered; for any other owner every value is unknown.
     // isLoading stays the first-load gate, so a practice switch does not blank the app behind BillingGate.

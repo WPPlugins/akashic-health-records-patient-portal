@@ -27,6 +27,8 @@ interface StaffWorkspaceAssignmentProps {
     // toggle - rendered checked-but-disabled. Used to keep the Admin workspace admin-only while a delegated
     // staff:manage actor (e.g. HR) manages every other workspace.
     lockedWorkspaceKeys?: string[];
+    // Add staff can explain the Admin lock when the inviter has Admin in their workspace switcher.
+    canSwitchToAdmin?: boolean;
     /**
      * Whether this practice grants the practitioner workspace to the org roles this person holds.
      *
@@ -94,6 +96,7 @@ const StaffWorkspaceAssignment = ({
     disabled = false,
     headingLevel = 5,
     lockedWorkspaceKeys = [],
+    canSwitchToAdmin = false,
     practitionerWorkspaceGranted = true,
     diagnosticsGranted = true,
     recordsGranted = true,
@@ -238,10 +241,15 @@ const StaffWorkspaceAssignment = ({
                                     const workWithheld = DIAGNOSTICS_WORKSPACE_KEYS.includes(option.key)
                                         && !diagnosticsGranted;
                                     const recordsWithheld = option.key === RECORDS_WORKSPACE_KEY && checked && !recordsGranted;
+                                    const lockedHelp = canonicalWorkspace === STAFF_WORKSPACES.ADMIN && canSwitchToAdmin
+                                        ? 'Switch to the Admin workspace to assign it.'
+                                        : 'Only an administrator can assign this workspace.';
                                     const baseHelp = locked
-                                        ? 'Only an administrator can assign this workspace.'
+                                        ? lockedHelp
                                         : withheld
-                                            ? `Their role does not open this workspace yet. Turn it on for their role under Role Permissions.`
+                                            ? (showGuidance
+                                                ? 'Their role does not open this workspace yet. Turn it on for their role under Role Permissions.'
+                                                : 'Available for roles with Practitioner access.')
                                             : workWithheld
                                                 ? `Their role does not include lab and imaging work yet. Turn it on under Role Permissions.`
                                                 : recordsWithheld

@@ -19,7 +19,8 @@ import type { ReadRequest } from '../utils/ownedRead';
 import { staffAfterRoleWrite, staffWithHeldRoleWrites } from '../utils/staff/rolesAfterWrite';
 import { searchPageSize } from '../utils/pageSizeOverride';
 import { isRetryableFailure } from '../utils/fetchFailureMessage';
-import { fetchAllPagesAsBundle, isSearchTruncated } from '../utils/fetchAllPagesAsBundle';
+import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
+import { isWholeCatalogue } from '../utils/booking/serviceCatalogueBasis';
 import { markSearchStarted, overlayHeldPage, startSearch, writtenSince } from '../utils/writeThroughHold';
 import { v4 as uuidv4 } from 'uuid';
 import { splitSystemOwnedIdentifiers } from '../utils/accountHomeIdentifier';
@@ -289,7 +290,7 @@ export const usePractitionerService = () => {
     // A read begun now that says whether it holds everyone, for a decision a retained list cannot certify.
     const readCurrentPractitioners = useCallback(async (): Promise<{ list: PractitionerWithRoles[]; complete: boolean }> => {
         const bundle = await fetchPractitionersWithPolling(true);
-        return { list: unpackBundle(bundle), complete: !isSearchTruncated(bundle) };
+        return { list: unpackBundle(bundle), complete: isWholeCatalogue(bundle) };
     }, [fetchPractitionersWithPolling, unpackBundle]);
 
     // `practiceId` reads the person under that practice when the page itself belongs to none.

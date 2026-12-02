@@ -20,7 +20,7 @@ import { Skeleton } from "../../../../../components/ui/skeleton";
 import { healthSummary, immunizationRows, medicinesNotCurrent, type SummaryRow } from "../../../../../utils/patientHealthSummary";
 import { ConditionRecordLinks } from "../../../../../components/ConditionRecordLinks/ConditionRecordLinks";
 import { withPlainTestNames } from "../../../../../utils/plainTestName";
-import { allergiesEmptyTitle, procedureRows, recentEmptyTitle, recentProcedures, recentResults, recentVaccines, recentVisits, resultRows, visitRows, visitsEmptyTitle } from "../../../../../utils/recordHeadings";
+import { allergiesEmptyTitle, procedureRows, recentEmptyTitle, recentProcedures, recentResults, recentVaccines, recentVisits, recordedVisitsEmptyDescription, resultRows, visitRows, visitsEmptyTitle } from "../../../../../utils/recordHeadings";
 import { READINGS_DAY_PATH, type RecordEvent } from "../../../../../utils/patientRecordStream";
 import { PATIENT_RECORD_DESTINATIONS } from "../../../patientRecordNav";
 
@@ -47,19 +47,20 @@ import { PATIENT_RECORD_DESTINATIONS } from "../../../patientRecordNav";
  */
 
 const RowCard = ({ row, opens }: { row: SummaryRow; opens?: boolean }) => {
+    const navigates = Boolean(opens && row.to);
     const body = (
         <>
             <span>
                 <b>{row.title}</b>
                 {row.detail && <span className="ahr-rs-sub">{row.detail}</span>}
             </span>
-            {opens && <ChevronRight className="ahr-rs-go" aria-hidden="true" />}
+            {navigates && <ChevronRight className="ahr-rs-go" aria-hidden="true" />}
         </>
     );
 
     // The red edge, and it is reserved: a high criticality or a severe reaction - the two things that
     // change what somebody treating this patient does. A moderate rash is real and is not this.
-    const shell = `ak-card ahr-rs-st${opens ? " ahr-rs-lnk" : ""}${row.critical ? " ak-card--edge ahr-rs-st--bad" : ""}`;
+    const shell = `ak-card ahr-rs-st${navigates ? " ahr-rs-lnk" : ""}${row.critical ? " ak-card--edge ahr-rs-st--bad" : ""}`;
 
     if (row.records) return (
         <div className={shell}>
@@ -285,6 +286,7 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
             healthSummary({
                 allergies: allergyIntolerancesList ?? [],
                 conditions: conditionsList ?? [],
+                groupImportedConditionsByTitle: true,
                 medications: prescriptionRead.list,
                 medicationStatements: reportedRead.list,
                 immunizations: immunizationsList ?? [],
@@ -387,14 +389,9 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
 
     return (
         <div className="ahr-rs-heads">
-            {sections.map((section) => (
-                <details
-                    key={section.key}
-                    className="ak-card ahr-rs-head"
-                    open={!closedHeadings.includes(section.key)}
-                    onToggle={(toggled) => toggleHeading(section.key, toggled.currentTarget.open)}
-                >
-                    <summary className="ahr-rs-head-sum">
+            {sections.map((section) => {
+                const heading = (
+                    <>
                         <span className="ahr-rs-head-label">{section.label}</span>
                         {/* ⭐ A COUNT, NEVER A JUDGEMENT. The deck reads "up to date" here; we hold no
                             schedule, so that would be a clinical claim with nothing behind it. */}
@@ -410,7 +407,9 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
                         {(section.older ?? 0) > 0 && (
                             <span className="ahr-rs-head-more">{section.older} older</span>
                         )}
-                    </summary>
+                    </>
+                );
+                const body = (
                     <div className="ahr-rs-head-body">
 
                     {/* "NONE RECORDED" IS A CLAIM ABOUT THE PATIENT. A failed read is a claim about
@@ -470,6 +469,8 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
                                 size="compact"
                                 className="ak-card ahr-rs-none"
                                 title={availableRecordEmpty(section.emptyTitle ?? "None recorded", recordStanding, freshnessOf[section.key] ?? "fresh")}
+                                description={section.key === "visits" && section.older === 0 && recordStanding.kind === "current"
+                                    ? recordedVisitsEmptyDescription : undefined}
                             />
                         ) : null
                     ) : (
@@ -495,8 +496,27 @@ export const HealthSummary = ({ stream }: { stream?: RecordHeadingsStream }) => 
                         </Link>
                     )}
                     </div>
-                </details>
-            ))}
+                );
+                if (section.key === "conditions") {
+                    return (
+                        <section key={section.key} className="ak-card ahr-rs-head" aria-label={section.label}>
+                            <h2 className="ahr-rs-head-sum">{heading}</h2>
+                            {body}
+                        </section>
+                    );
+                }
+                return (
+                    <details
+                        key={section.key}
+                        className="ak-card ahr-rs-head"
+                        open={!closedHeadings.includes(section.key)}
+                        onToggle={(toggled) => toggleHeading(section.key, toggled.currentTarget.open)}
+                    >
+                        <summary className="ahr-rs-head-sum">{heading}</summary>
+                        {body}
+                    </details>
+                );
+            })}
         </div>
     );
 };

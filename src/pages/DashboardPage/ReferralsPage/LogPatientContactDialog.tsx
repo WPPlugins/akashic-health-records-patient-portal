@@ -18,6 +18,9 @@ import { ReferralContactHistory } from "./ReferralContactHistory";
 import { stillOpen, type ReferralRequestScope } from "../../../utils/referralRequestScope";
 import { relayServerFailure } from "../../../utils/fetchFailureMessage";
 import { useReferralContactRecovery } from "../../../hooks/useReferralContactRecovery";
+import { useKeyedRead } from "../../../hooks/useKeyedRead";
+import { formatDate } from "../../../utils/dateUtils";
+import { formatPhoneNumber, phoneCallHref } from "../../../utils/phoneNumber";
 import { ReferralContactRecovery } from "./ReferralContactRecovery";
 import { outcomeUnknown } from "../../../utils/saveOperation";
 import "./referralDialog.css";
@@ -72,9 +75,17 @@ export const LogPatientContactDialog = ({
   onRecorded,
   scope,
 }: LogPatientContactDialogProps) => {
-  const { readContactHistory, recordContact, closeReferral } = useReferralWorkbenchService();
+  const { readContactHistory, recordContact, closeReferral, readInboundPatientDetails } = useReferralWorkbenchService();
+  const detailsTaskId = scope && row?.state !== "expired" && row?.state !== "withdrawn" ? row?.taskId : undefined;
+  const patientDetails = useKeyedRead(detailsTaskId, async (taskId) =>
+    scope ? readInboundPatientDetails(taskId, scope) : undefined,
+  );
+  const details = patientDetails.status === "ready" ? patientDetails.value : undefined;
+  const phone = formatPhoneNumber(details?.patientPhone ?? "");
+  const callHref = phoneCallHref(details?.patientPhone);
 
-  const [recipient, setRecipient] = useState("");
+  const [editedRecipient, setEditedRecipient] = useState<string>();
+  const recipient = editedRecipient ?? phone;
   const [spokeWith, setSpokeWith] = useState("");
   const [outcome, setOutcome] = useState("");
   const [busy, setBusy] = useState(false);
@@ -90,12 +101,12 @@ export const LogPatientContactDialog = ({
   const contacts = recovery.contacts ?? (recordedContacts && recordedContacts.taskId === row?.taskId ? recordedContacts.contacts : row?.contacts);
   const linkedSender = Boolean(row?.requesterOrganizationId?.trim()
     || /^Organization\/[^/?#\s]+$/.test(row?.requesterReference ?? ""));
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const detailsHeading = useRef<HTMLHeadingElement>(null);
   // Scheduled and expired are terminal: the server refuses to close them, so the exit is not offered.
   const finished = row?.state === "scheduled" || row?.state === "expired";
 
   const reset = () => {
-    setRecipient("");
+    setEditedRecipient(undefined);
     setSpokeWith("");
     setOutcome("");
     setBusy(false);
@@ -174,9 +185,9 @@ export const LogPatientContactDialog = ({
   return (
     <Dialog open={Boolean(row)} onOpenChange={close}>
       <DialogContent className="ak-dialog referral-rfdlg max-w-none gap-0 p-0" onOpenAutoFocus={(event) => {
-        if (contacts?.length) {
+        if (detailsHeading.current) {
           event.preventDefault();
-          bodyRef.current?.querySelector<HTMLElement>('[data-contact-history-heading]')?.focus();
+          detailsHeading.current.focus();
         }
       }}>
         <DialogHeader className="ak-overlay__header">
@@ -188,12 +199,45 @@ export const LogPatientContactDialog = ({
           </DialogDescription>
         </DialogHeader>
 
-        <div ref={bodyRef} className="ak-overlay__body space-y-3">
+        <div className="ak-overlay__body space-y-3">
+          {row && (
+            <section aria-label="Referral details" className="space-y-2 border-b border-border pb-3">
+              <h3 ref={detailsHeading} tabIndex={-1} className="ak-label">Referral details</h3>
+              <dl className="space-y-2 break-words">
+                <div>
+                  <dt className="ak-label">Patient</dt>
+                  <dd>{row.patientDisplay?.trim() || "Not recorded"}</dd>
+                </div>
+                <div>
+                  <dt className="ak-label">Reason for referral</dt>
+                  <dd className="whitespace-pre-wrap">{row.reasonText || "Not recorded"}</dd>
+                </div>
+                <div>
+                  <dt className="ak-label">Requested service</dt>
+                  <dd>{row.requestedService || "Not specified"}</dd>
+                </div>
+                {details && (
+                  <>
+                    <div>
+                      <dt className="ak-label">Patient phone</dt>
+                      <dd>{callHref ? <a className="text-primary underline" href={callHref}>{phone}</a> : phone || "Not recorded"}</dd>
+                    </div>
+                    <div>
+                      <dt className="ak-label">Date of birth</dt>
+                      <dd>{formatDate(details.patientBirthDate) || "Not recorded"}</dd>
+                    </div>
+                  </>
+                )}
+              </dl>
+              {patientDetails.status === "pending" && <p role="status">Loading patient details…</p>}
+              {patientDetails.status === "failed" && <p>Patient phone and date of birth could not be loaded.</p>}
+            </section>
+          )}
           <ReferralContactHistory contacts={contacts} />
           <ReferralContactRecovery recovery={recovery} read={readContactHistory} onReconciled={(contacts) => {
             if (!row?.taskId) return;
             setRecordedContacts({ taskId: row.taskId, contacts });
-            setRecipient(""); setSpokeWith(""); setOutcome(""); setError(null); setSaved(false);
+            setEditedRecipient(undefined); setSpokeWith(""); setOutcome(""); setError(null); setSaved(false);
             onRecorded();
           }} />
           {saved ? (
@@ -217,8 +261,9 @@ export const LogPatientContactDialog = ({
                 </label>
                 <Input
                   id="patient-call-number"
+                  type="tel"
                   value={recipient}
-                  onChange={(event) => setRecipient(event.target.value)}
+                  onChange={(event) => setEditedRecipient(event.target.value)}
                   placeholder="(555) 555-0123"
                 />
               </div>

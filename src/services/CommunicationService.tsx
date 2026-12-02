@@ -1807,6 +1807,7 @@ export const useCommunicationService = () => {
                 patientRequests = unpackBundle(bundle);
             } else if (currentUser.fhir.resourceType === 'Practitioner') {
                 const bundle: Bundle<CommunicationRequest> = await fetchCommunicationRequestsForPractitioner(currentUser.fhir as Practitioner);
+                if (runRetired()) return;
                 requestBundle = bundle;
                 const allRequests = unpackBundle(bundle);
 
@@ -1974,6 +1975,8 @@ export const useCommunicationService = () => {
                     );
                     listingOutcome = 'complete';
                 } else try {
+                    // A patient-started thread may have no CommunicationRequest. List after the
+                    // request searches and participant name reads to include arrivals during both.
                     const passesBeforeRead = readThreadPassIndex();
                     const { threads: listedThreads, complete } = await fetchDirectThreads();
                     if (runRetired()) return;
@@ -2222,41 +2225,58 @@ export const useCommunicationService = () => {
         // A failed catch-up read keeps the last inbox.
         initializeCommunicationData(true).catch(() => undefined);
     };
-    const rereadInbox = useRef<() => void>(() => undefined);
-    rereadInbox.current = () => {
-        // The next ping or re-read asks again; a failed refresh leaves the last list standing.
-        initializeCommunicationData(true).catch(() => undefined);
-    };
+    const deferInboxRefresh = useRef(false);
+    const pendingInboxRefresh = useRef<ActionContext>();
+    const inboxNoticeRetry = useRef<ReturnType<typeof createPoolPingReread>>();
+    useEffect(() => () => inboxNoticeRetry.current?.cancel(), []);
+
+    const refreshInboxFromNotice = useCallback((owner: ActionContext) => {
+        if (!actionCurrent(owner)) return;
+        const refresh = () => {
+            if (!actionCurrent(owner)) return;
+            if (deferInboxRefresh.current) pendingInboxRefresh.current = owner;
+            else loadAgain.current();
+        };
+        inboxNoticeRetry.current?.cancel();
+        inboxNoticeRetry.current = undefined;
+        refresh();
+        if (deferInboxRefresh.current) return;
+        const retries = createPoolPingReread(refresh);
+        inboxNoticeRetry.current = retries;
+        retries.ping();
+    }, [actionCurrent]);
+
+    const setInboxRefreshDeferred = useCallback((defer: boolean) => {
+        deferInboxRefresh.current = defer;
+        if (defer) return;
+        const pending = pendingInboxRefresh.current;
+        pendingInboxRefresh.current = undefined;
+        // Start one catch-up after paint, including retries for a thread the first search cannot see yet.
+        if (pending) refreshInboxFromNotice(pending);
+    }, [refreshInboxFromNotice]);
+
+    const inboxListeningScope = messagingIdentity?.id ? `${liveListingScope()}|${messagingIdentity.id}` : undefined;
 
     useEffect(() => {
         if (!subscribeToSocket || !unsubscribeFromSocket || !listensForTheDesk) return;
-        const reread = createPoolPingReread(() => rereadInbox.current());
+        const owner = startAction();
         const onPoolChanged = (frame?: unknown) => {
             const notice = readFrontDeskPoolNotice(frame);
             if (notice?.organizationId && deskOrganizationId && notice.organizationId !== deskOrganizationId) return;
-            rereadInbox.current();
-            reread.ping();
+            refreshInboxFromNotice(owner);
         };
         subscribeToSocket(FRONT_DESK_POOL_CHANNEL, onPoolChanged);
-        return () => {
-            unsubscribeFromSocket(FRONT_DESK_POOL_CHANNEL, onPoolChanged);
-            reread.cancel();
-        };
-    }, [subscribeToSocket, unsubscribeFromSocket, listensForTheDesk, deskOrganizationId]);
+        return () => unsubscribeFromSocket(FRONT_DESK_POOL_CHANNEL, onPoolChanged);
+    }, [subscribeToSocket, unsubscribeFromSocket, listensForTheDesk, deskOrganizationId, inboxListeningScope, startAction, refreshInboxFromNotice]);
 
     const actingForSubject = currentUser?.fhir?.resourceType === 'Patient' && actingAs
         && messagingIdentity?.id === actingAs.subjectPatientId ? actingAs.subjectPatientId : undefined;
-    const inboxListeningScope = messagingIdentity?.id ? `${liveListingScope()}|${messagingIdentity.id}` : undefined;
 
     useEffect(() => {
         if (!subscribeToSocket || !unsubscribeFromSocket || !inboxListeningScope) return;
         // Use the subject component of the server's thread key, which replaces punctuation such as a FHIR id's dot.
         const subjectKey = actingForSubject?.replace(/[^A-Za-z0-9:_-]/g, '_');
         const owner = startAction();
-        const refresh = () => {
-            if (actionCurrent(owner)) rereadInbox.current();
-        };
-        const reread = createPoolPingReread(refresh);
         const onThreadUpdated = (notice?: unknown) => {
             const threadId = (notice as { threadId?: unknown } | undefined)?.threadId;
             if (typeof threadId !== 'string' || !actionCurrent(owner)) return;
@@ -2266,15 +2286,11 @@ export const useCommunicationService = () => {
                 if (!liveThreads.current.has(threadId) && noticeSubject !== subjectKey) return;
             }
             // A first visit message can precede the room's listing. Only the authorized read can add its row.
-            refresh();
-            reread.ping();
+            refreshInboxFromNotice(owner);
         };
         subscribeToSocket(MESSAGE_THREAD_UPDATED, onThreadUpdated);
-        return () => {
-            unsubscribeFromSocket(MESSAGE_THREAD_UPDATED, onThreadUpdated);
-            reread.cancel();
-        };
-    }, [subscribeToSocket, unsubscribeFromSocket, inboxListeningScope, actingForSubject, startAction, actionCurrent]);
+        return () => unsubscribeFromSocket(MESSAGE_THREAD_UPDATED, onThreadUpdated);
+    }, [subscribeToSocket, unsubscribeFromSocket, inboxListeningScope, actingForSubject, startAction, actionCurrent, refreshInboxFromNotice]);
 
     const getCommunicationThread = useCallback((threadOrRequestId: string): CommunicationThread | undefined => {
         return communicationThreads.get(threadOrRequestId);
@@ -2878,6 +2894,7 @@ export const useCommunicationService = () => {
         staffUnreadMessages,
 
         initializeCommunicationData,
+        setInboxRefreshDeferred,
         // Both flags speak only for the run of this identity, scope and lifetime: another practice's run, settled or
         // still out, reads as neither, so nothing waits on it and the manager starts this scope's own read.
         isInitialized: practiceMessagingDenied || (currentRun && initializationRef.current.initialized),
@@ -2894,6 +2911,7 @@ export const useCommunicationService = () => {
         threadListingFailed: threadListingState === 'failed' || threadListingState === 'refused',
         threadListingRefused: practiceMessagingDenied || listingRefusedHere,
         practiceMessagingDenied,
+        proxyMayMessagePractice: matchingGrant === true && !(listingRefusedHere && listingRefusal?.messagingGranted === false),
         participantNameRead,
         refusedMessagingGrant: practiceMessagingDenied ? false : listingRefusedHere ? listingRefusal?.messagingGranted : undefined,
         isInitializing: currentRun && initializationRef.current.initializing,
@@ -2967,6 +2985,12 @@ export const CommunicationServiceProvider: React.FC<{ children: ReactNode }> = (
 
 /** The service when a provider is above, else undefined: for a reader that can do without it. */
 export const useOptionalCommunicationServiceContext = () => useContext(CommunicationServiceContext);
+
+export const usePatientMayMessagePractice = () => {
+    const { actingAs } = useAuthServiceContext();
+    const service = useOptionalCommunicationServiceContext();
+    return !actingAs || (actingAs.scope !== 'billing' && service?.proxyMayMessagePractice === true);
+};
 
 export const useCommunicationServiceContext = () => {
     const context = useContext(CommunicationServiceContext);

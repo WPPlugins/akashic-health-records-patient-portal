@@ -111,14 +111,14 @@ export const invoiceAmountText = (invoice: Invoice): string => {
  * computed name IS the visible text - which is exactly what is missing the practice.
  */
 export const invoiceRowLabel = (parts: {
-    number: string;
+    title: string;
     issuedBy?: string;
     date?: string;
     total: string;
     status: string;
 }): string =>
     [
-        `Invoice ${parts.number}`,
+        parts.title,
         parts.issuedBy?.trim() ? `from ${parts.issuedBy.trim()}` : undefined,
         parts.date,
         parts.total,

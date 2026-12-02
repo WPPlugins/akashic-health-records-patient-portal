@@ -4,6 +4,7 @@ import { EmptyState } from '../../../components/ui/empty-state';
 import { Spinner } from '../../../components/ui/spinner';
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import PresenceDot from '../../../components/PresenceDot/PresenceDot';
+import { formatRelativeTime } from '../../../utils/formatRelativeTime';
 import { awaitingReplyHeading, countScheduledPeople, formatRelativeAge, newFormsHeading, roleFilterOptions, type ReplyRail } from './frontDeskRail';
 import type { WorkScheduleItem } from './ReceptionistHomePage';
 import type { NewFormSubmissionsStatus } from '../../../services/FormSubmissionNotificationService';
@@ -108,9 +109,9 @@ export interface RailMessage {
  * DISMISS IS NOT A SECOND DOOR. It does not open or answer the thread; it takes it off MY owed list
  * (the same personal mark the thread's own Dismiss writes), so it is the one control besides the row.
  */
-const MessageRow = ({ item, now, onOpen, onDismiss, dismissing = false }: {
+const MessageRow = ({ item, age, onOpen, onDismiss, dismissing = false }: {
   item: RailMessage;
-  now: number;
+  age: string;
   onOpen: (item: RailMessage) => void;
   onDismiss?: (item: RailMessage) => void;
   dismissing?: boolean;
@@ -130,7 +131,7 @@ const MessageRow = ({ item, now, onOpen, onDismiss, dismissing = false }: {
     <div className="ahr-fd-mrow__line">
       {item.reference && <PresenceDot reference={item.reference} className="align-middle" />}
       <span className="ahr-fd-mrow__who">{item.name}</span>
-      <span className="ahr-fd-mrow__age">{formatRelativeAge(item.timestamp, now)}</span>
+      <span className="ahr-fd-mrow__age">{age}</span>
       {onDismiss && (
         <button
           type="button"
@@ -269,7 +270,7 @@ export const FrontDeskRailColumn = ({
     >
       {quietLine(owedCount(patientsAwaitingReply), 'No patient is waiting on a reply')}
       {visiblePatients.map((item) => (
-        <MessageRow key={item.id} item={item} now={now} onOpen={onOpenPatientThread}
+        <MessageRow key={item.id} item={item} age={formatRelativeTime(item.timestamp, now) || '--'} onOpen={onOpenPatientThread}
           onDismiss={onDismissPatientThread} dismissing={isDismissing(item.id)} />
       ))}
     </Section>
@@ -283,7 +284,7 @@ export const FrontDeskRailColumn = ({
     >
       {quietLine(owedCount(colleaguesAwaitingReply), 'No colleague is waiting on a reply')}
       {visibleColleagues.map((item) => (
-        <MessageRow key={item.id} item={item} now={now} onOpen={onOpenColleagueThread}
+        <MessageRow key={item.id} item={item} age={formatRelativeTime(item.timestamp, now) || '--'} onOpen={onOpenColleagueThread}
           onDismiss={onDismissColleagueThread} dismissing={isDismissing(item.id)} />
       ))}
     </Section>
@@ -314,7 +315,7 @@ export const FrontDeskRailColumn = ({
       )}
       {quietLine(formsCount, 'No new form submissions')}
       {visibleForms.map((item) => (
-        <MessageRow key={item.id} item={item} now={now} onOpen={onOpenFormSubmissions} />
+        <MessageRow key={item.id} item={item} age={formatRelativeAge(item.timestamp, now)} onOpen={onOpenFormSubmissions} />
       ))}
     </Section>
 

@@ -4,7 +4,7 @@ import { useFhirAppointments, useFhirTasks } from "../../../hooks";
 import { hasPatientFacingTaskScreen, isOutstandingTask, isPatientsOwnTask } from "../../../services";
 import { usePatientUnpaidInvoices } from "./usePatientUnpaidInvoices.tsx";
 import { useBillsPayableHere } from "./useBillsPayableHere";
-import { wasCancelledByThePatientsOwnAnswer, wasDeclinedByPractice } from "../../../utils/appointmentCancellation";
+import { cancellationRequestedBy, staffCancellationKind, wasCancelledForConsent, wasDeclinedByPractice } from "../../../utils/appointmentCancellation";
 import { deriveUrgentNotice, type UrgentSources } from "./urgentNotice.ts";
 import type { UrgentNotice } from "./patientHomeBanner.ts";
 import { patientTaskTitle } from "../../../utils/taskName.ts";
@@ -48,8 +48,8 @@ export const changedAppointments = (appointments: Appointment[], now: Date) => {
     .filter(
       (appointment) =>
         appointment.status === "cancelled" &&
-        // Their own Cancel, or the visits a refused agreement took with it: they already know.
-        !wasCancelledByThePatientsOwnAnswer(appointment) &&
+        !wasCancelledForConsent(appointment) &&
+        (cancellationRequestedBy(appointment) !== "patient" || staffCancellationKind(appointment) !== undefined) &&
         appointment.start !== undefined &&
         new Date(appointment.start).getTime() >= now.getTime(),
     )
@@ -57,6 +57,8 @@ export const changedAppointments = (appointments: Appointment[], now: Date) => {
       id: appointment.id as string,
       when: appointment.start,
       declined: wasDeclinedByPractice(appointment),
+      requestedBy: cancellationRequestedBy(appointment),
+      kind: staffCancellationKind(appointment),
       practiceName: appointment.participant?.find((participant) =>
         participant.actor?.reference?.startsWith("Organization/"),
       )?.actor?.display,
@@ -81,7 +83,7 @@ export const usePatientUrgentNotice = (now: Date = new Date()): UrgentNotice | u
         dueDate: invoice.dueDate,
         failed: invoice.failed,
       })),
-      billsPayableHere,
+      billsPayableHere: unpaid?.canPay === true && billsPayableHere,
       // "Any task assigned to them marked urgent that isn't resolved yet" - `isOutstandingTask` is the
       // same predicate the Tasks card and the summary band use, so "unresolved" means one thing.
       urgentTasks: (tasksList ?? [])

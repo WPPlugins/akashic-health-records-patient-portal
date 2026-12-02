@@ -12,7 +12,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '../ui/alert-dialog';
-import { CLINICIAN_SEAT_PERMITS, type ClinicianSeatCharge } from '../../utils/clinicianSeatCharge';
+import { CLINICIAN_SEAT_PERMITS, type ClinicianSeatCharge, type ClinicianSeatOffer } from '../../utils/clinicianSeatCharge';
 
 /**
  * THE CLINICIAN SEAT CONTROL, AND THE CONFIRMATION THAT PRECEDES THE CHARGE.
@@ -50,6 +50,7 @@ export interface ClinicianSeatFieldProps {
  * Always false on a creation form, where nothing has been saved and there is nothing to remove.
  */
     savedEnabled?: boolean;
+    offer?: ClinicianSeatOffer;
     disabled?: boolean;
     headingLevel?: 3 | 6;
 }
@@ -60,6 +61,7 @@ export const ClinicianSeatField = ({
     onCheckedChange,
     practitionerWorkspaceSelected,
     savedEnabled = false,
+    offer,
     disabled = false,
     headingLevel = 6,
 }: ClinicianSeatFieldProps) => {
@@ -67,6 +69,9 @@ export const ClinicianSeatField = ({
     // Practitioner prerequisite still holds for GRANTING, which is the direction that made a
     // receptionist bookable for a consultation.
     const locked = disabled || (!savedEnabled && !practitionerWorkspaceSelected);
+    const cost = offer?.included ? 'Uses your included seat (free).'
+        : offer?.monthlyPrice ? `Adds one clinician seat at ${offer.monthlyPrice}.`
+            : 'Check the seat cost before saving.';
 
     return (
         <div className={className}>
@@ -85,8 +90,8 @@ export const ClinicianSeatField = ({
                         enforces it: Practitioner first, then the seat. Copy that inverts a prerequisite
                         teaches an admin the wrong model of the screen. */}
                     <div className="text-xs text-muted-foreground">
-                        {CLINICIAN_SEAT_PERMITS} Adds a paid seat to your subscription — your first
-                        clinician is free.{practitionerWorkspaceSelected ? '' : ' Needs the Practitioner workspace.'}
+                        {CLINICIAN_SEAT_PERMITS}{!savedEnabled && ` ${cost}`}
+                        {practitionerWorkspaceSelected ? '' : ' Needs the Practitioner workspace.'}
                     </div>
                 </label>
             </div>

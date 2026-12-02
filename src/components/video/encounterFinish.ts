@@ -4,8 +4,12 @@
 import { useSyncExternalStore } from 'react';
 import type { FinishRefusal } from '../../services/scribe/recordingDisposition';
 
-/** Resolves with a refusal when the visit cannot finish yet; existing void finishers stay valid. */
-export type EncounterFinisher = () => void | Promise<void | FinishRefusal>;
+export const SAVE_VISIT_NOTE_FIRST = 'Write and save the note before finishing the visit.';
+
+export interface EncounterFinisher {
+    hasSavedNote: boolean;
+    finish: () => void | Promise<void | FinishRefusal>;
+}
 
 const finishers = new Map<string, EncounterFinisher>();
 const listeners = new Set<() => void>();

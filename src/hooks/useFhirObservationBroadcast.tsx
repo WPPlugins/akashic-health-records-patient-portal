@@ -9,7 +9,7 @@ import {
 import { isArchived } from '../utils/archivedResource';
 import { useNoticeFence } from './useNoticeFence';
 
-export const useFhirObservationBroadcast = () => {
+export const useFhirObservationBroadcast = (onPatientNotice?: () => void) => {
     const { subscribe, unsubscribe } = useWebSocketServiceContext();
     const { observationsList, setObservationsList, fetchObservation } = useObservationServiceContext();
     const { patientState } = usePatientServiceContext();
@@ -25,6 +25,7 @@ export const useFhirObservationBroadcast = () => {
             const observation: Observation = cloudEvent.data;
             const eventType = cloudEvent.type;
             const patientId = extractReferenceId(observation.subject);
+            if (patientState.id && patientState.id === patientId) onPatientNotice?.();
 
             // The patient's own channel names which result changed and nothing of it: what may be shown is read
             // again through the gated GET, and a result that read no longer returns leaves the list.
@@ -86,5 +87,5 @@ export const useFhirObservationBroadcast = () => {
             unsubscribe('com.akashichealthrecords.fhir.observation.updated', handleObservationEvent);
             unsubscribe('com.akashichealthrecords.fhir.observation.deleted', handleObservationEvent);
         };
-    }, [patientState, subscribe, unsubscribe, extractReferenceId, observationsList, setObservationsList, fetchObservation, fence]);
+    }, [patientState, subscribe, unsubscribe, extractReferenceId, observationsList, setObservationsList, fetchObservation, fence, onPatientNotice]);
 };

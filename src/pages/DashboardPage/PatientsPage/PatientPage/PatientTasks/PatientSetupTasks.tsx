@@ -115,7 +115,7 @@ const PatientSetupTasks = ({
                   assume they have already done. */}
               {task.progressTotal > 1 && !task.completed && (
                 <p className="ak-card__meta">
-                  {task.progressCurrent} of {task.progressTotal} done
+                  {task.progressCurrent} of {task.progressTotal} {task.id === "system-profile" ? "profile details added" : "done"}
                 </p>
               )}
             </div>

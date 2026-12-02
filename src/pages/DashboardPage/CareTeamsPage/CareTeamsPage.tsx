@@ -580,8 +580,11 @@ export const CareTeamsPage = () => {
         </DialogContent>
       </Dialog>
 
-      {showShare && <ConnectedShareAccessDialog
+      {showShare && mayShare && patientId && !unavailable && <ConnectedShareAccessDialog
+        key={patientId}
         open
+        historyTeams={rosterCurrent && !loading ? sides.mine.filter((team) => team.patientId === patientId) : undefined}
+        onOpenHistory={refresh}
         onOpenChange={(open) => {
           if (!open) shareToOpen.current = undefined;
           setShowShare(open);

@@ -4,6 +4,7 @@ import { Checkbox } from "../../../components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog";
 import { QrCode } from "../../../components/QrCode/QrCode";
 import { HttpError } from "../../../services/HttpService";
+import type { CollaborationTeam } from "../../../services/collaborationTeam";
 import {
   useShareAccessService,
   type ShareAccessService,
@@ -17,9 +18,9 @@ import "./ShareAccessDialog.css";
 const POLL_MS = 3000;
 const DOT = " \u00b7 ";
 
-const signingTime = (signedAt: string) => {
-  const instant = new Date(signedAt);
-  if (!signedAt || Number.isNaN(instant.getTime())) return undefined;
+const shareTime = (timestamp: string) => {
+  const instant = new Date(timestamp);
+  if (!timestamp || Number.isNaN(instant.getTime())) return undefined;
   return {
     utc: instant.toISOString(),
     local: instant.toLocaleString("en-US", {
@@ -30,7 +31,7 @@ const signingTime = (signedAt: string) => {
 };
 
 const signedTextForView = ({ signedAt, signedText }: SignedAuthorization) => {
-  const time = signingTime(signedAt);
+  const time = shareTime(signedAt);
   if (!time) return signedText;
 
   // Localize only the generated signature line when it agrees with the stored instant.
@@ -43,6 +44,66 @@ const signedTextForView = ({ signedAt, signedText }: SignedAuthorization) => {
 
 const recipientName = (claimant?: ShareClaimant) =>
   claimant?.accountName?.trim() || claimant?.accountEmail || "this practitioner";
+
+type ShareHistoryTeam = Pick<CollaborationTeam, "teamId" | "status" | "members" | "removedMembers"
+  | "shareAccessEnd" | "firstDissolvedAt" | "activationGeneration" | "lastDecision"> & Partial<Pick<CollaborationTeam, "name">>;
+type ShareHistoryStatus = { kind: "active" } | { kind: "ended"; endedAt?: string };
+
+const shareHistoryStatus = (copy: SignedAuthorization, teams?: readonly ShareHistoryTeam[]): ShareHistoryStatus | undefined => {
+  const practitionerId = copy.recipient.practitionerId;
+  if (copy.state !== "approved" || !copy.teamId || !practitionerId) return undefined;
+  const team = teams?.find((team) => team.teamId === copy.teamId);
+  if (!team) return undefined;
+
+  const recipient = `Practitioner/${practitionerId}`;
+  const signedAt = Date.parse(copy.signedAt);
+  const member = team.members?.find((member) => member.memberClass === "practitioner" && member.memberRef === recipient);
+  const savedEnd = team.shareAccessEnd;
+  const originalEnded = savedEnd?.memberRef === recipient && savedEnd.documentHash === copy.documentHash
+    && (!copy.consentId || savedEnd.consentId === copy.consentId);
+  const removed = team.removedMembers?.find((member) => member.memberClass === "practitioner" && member.memberRef === recipient
+    && Date.parse(member.removedAt) >= signedAt);
+  const legacyRemoval = !savedEnd && removed && (!removed.inviteOrigin || removed.inviteOrigin === "share") ? removed : undefined;
+  const admittedAgainAt = [member, removed].map((entry) => entry?.inviteOrigin === "native" || entry?.inviteOrigin === "external"
+    ? Date.parse(entry.createdAt ?? "") : NaN).find((time) => time >= signedAt);
+  const dissolvedAt = team.firstDissolvedAt ??
+    (team.lastDecision?.action === "dissolve" && !team.activationGeneration ? team.lastDecision.startedAt : undefined);
+  const dissolved = team.status === "dissolved" || Boolean(team.activationGeneration) || Boolean(dissolvedAt);
+  // A later invitation proves the original share had already ended by the time that invitation was made.
+  const originalDissolution = dissolvedAt && (admittedAgainAt === undefined || Date.parse(dissolvedAt) <= admittedAgainAt) ? dissolvedAt : undefined;
+  const endedAt = [originalEnded ? savedEnd.endedAt : undefined, legacyRemoval?.removedAt, originalDissolution]
+    .filter((time): time is string => time !== undefined && Date.parse(time) >= signedAt)
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  const replaced = admittedAgainAt !== undefined || (copy.consentId && member?.consentId && member.consentId !== copy.consentId);
+  if (originalEnded || legacyRemoval || dissolved || replaced) return { kind: "ended", endedAt };
+
+  // The dedicated team may later invite the same person with a different authorization.
+  const active = (team.status === "active" || team.status === "dormant") && member?.state === "active"
+    && member.consentId && !member.awaitingPatientAuthorization
+    && (copy.documentHash && member.shareDocumentHash
+      ? copy.documentHash === member.shareDocumentHash : member.inviteOrigin === "share");
+  return active ? { kind: "active" } : undefined;
+};
+
+function activeTeamAuthorizations(copies: readonly SignedAuthorization[], teams: readonly ShareHistoryTeam[] = []) {
+  return teams.flatMap((team) => {
+    if (team.status !== "active" && team.status !== "dormant") return [];
+    return (team.members ?? []).flatMap((member) => {
+      if (member.memberClass !== "practitioner" || member.state !== "active" || !member.consentId
+        || member.awaitingPatientAuthorization) return [];
+      const original = copies.find((copy) => copy.state === "approved" && copy.teamId === team.teamId
+        && copy.recipient.practitionerId && member.memberRef === `Practitioner/${copy.recipient.practitionerId}`);
+      const teamInvitation = member.inviteOrigin === "native" || member.inviteOrigin === "external";
+      const replacementGrant = original && (Boolean(team.activationGeneration)
+        || Boolean(original.consentId && original.consentId !== member.consentId));
+      if (!teamInvitation && !replacementGrant) return [];
+      return [{
+        teamId: team.teamId, teamName: team.name, memberRef: member.memberRef,
+        practitioner: member.displayName?.trim() || original?.recipient.accountName?.trim() || "Practitioner name unavailable",
+      }];
+    });
+  });
+}
 
 type Phase =
   | { kind: "intro" }
@@ -82,13 +143,15 @@ interface ShareAccessDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   service: ShareAccessService;
+  historyTeams?: readonly ShareHistoryTeam[];
+  onOpenHistory?: () => void;
   onApproved?: (teamId?: string) => void;
   onOpenTeam: (teamId: string) => void;
 }
 
 // Share ongoing access by code: show a code, wait for a practitioner to claim it, then approve or
 // decline the claimant the server describes. Approval signs the release document shown here.
-export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onOpenTeam }: ShareAccessDialogProps) => {
+export const ShareAccessDialog = ({ open, onOpenChange, service, historyTeams, onOpenHistory, onApproved, onOpenTeam }: ShareAccessDialogProps) => {
   const { showCode, readStatus, decide, readAuthorizations } = service;
   const [phase, setPhase] = useState<Phase>({ kind: "intro" });
   const [busy, setBusy] = useState(false);
@@ -99,12 +162,11 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onO
   const [copies, setCopies] = useState<SignedAuthorization[]>([]);
   const [openCopy, setOpenCopy] = useState<string | null>(null);
   const [copiesFailed, setCopiesFailed] = useState(false);
-  const [availability, setAvailability] = useState<string | null>(null);
   const [showCopies, setShowCopies] = useState(false);
 
   const loadCopies = useCallback(() => {
     readAuthorizations()
-      .then((signed) => { setCopies(signed.authorizations); setAvailability(typeof signed.availability === 'string' ? signed.availability : null); setCopiesFailed(false); })
+      .then((signed) => { setCopies(signed.authorizations); setCopiesFailed(false); })
       .catch(() => setCopiesFailed(true));
   }, [readAuthorizations]);
   const [now, setNow] = useState(() => Date.now());
@@ -211,6 +273,7 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onO
     : undefined;
 
   const showHistory = phase.kind !== "showing" && (copies.length > 0 || copiesFailed);
+  const teamAuthorizations = phase.kind !== "showing" ? activeTeamAuthorizations(copies, historyTeams) : [];
 
   const toggleSignedCopy = async (offerRef: string) => {
     if (signedCopy !== null) return setSignedCopy(null);
@@ -234,6 +297,8 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onO
           </DialogDescription>
         </DialogHeader>
 
+        <p className="share-access-note">Some records may be left out if privacy rules limit sharing or Akashic cannot confirm where they came from.</p>
+
         {phase.kind === "intro" && (
           <ul className="share-access-terms">
             <li>After you approve, they can message you and see a summary of your health record. It can include new information until you stop sharing.</li>
@@ -247,10 +312,12 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onO
         {/* Every signed copy stays reachable whatever the current offer is doing; only a code on screen hides them. */}
         {showHistory && (
           <div className="share-access-history">
-            <button type="button" className="btn btn-stripped share-access-history-title" onClick={() => setShowCopies((shown) => !shown)}>
+            <button type="button" className="btn btn-stripped share-access-history-title" aria-expanded={showCopies} onClick={() => {
+              if (!showCopies) onOpenHistory?.();
+              setShowCopies(!showCopies);
+            }}>
               {`Your signed authorizations${copies.length ? ` (${copies.length})` : ""}`}
             </button>
-            {availability && <p className="share-access-note">{availability}</p>}
             {copiesFailed && (
               <p className="share-access-note" role="alert">
                 Your signed authorizations could not be loaded.{" "}
@@ -259,12 +326,21 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onO
             )}
             {showCopies && <ul>
               {copies.map((copy) => {
-                const time = signingTime(copy.signedAt);
+                const time = shareTime(copy.signedAt);
+                const account = [copy.recipient.accountName?.trim(), copy.recipient.accountEmail?.trim()].filter(Boolean).join(DOT);
+                const status = shareHistoryStatus(copy, historyTeams);
+                const endedTime = status?.kind === "ended" && status.endedAt ? shareTime(status.endedAt) : undefined;
                 return (
                   <li key={copy.offerRef}>
                     <span>
-                      {[copy.recipient.registryName, `NPI ${copy.recipient.npi}`, time && `signed ${time.local}`].filter(Boolean).join(DOT)}
-                      {copy.state === "approving" && " (not finished)"}
+                      <span className="block"><strong>Receiving account</strong> {account || "unavailable"}</span>
+                      <span className="block">
+                        {[copy.recipient.registryName, `NPI ${copy.recipient.npi}`, time && `signed ${time.local}`].filter(Boolean).join(DOT)}
+                        {copy.state === "approving" && " (not finished)"}
+                      </span>
+                      {status && <span className="block font-medium">{status.kind === "active" ? "Active" : <>
+                        Access ended{endedTime && <> <time dateTime={status.endedAt}>{endedTime.local}</time></>}
+                      </>}</span>}
                     </span>
                     <span className="share-access-history-actions">
                       <button type="button" className="btn btn-stripped" onClick={() => setOpenCopy(openCopy === copy.offerRef ? null : copy.offerRef)}>
@@ -282,6 +358,26 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onO
               })}
             </ul>}
           </div>
+        )}
+
+        {teamAuthorizations.length > 0 && (
+          <section className="share-access-history" aria-label="Teams with access to this record">
+            <h3 className="share-access-history-title">Teams with access to this record</h3>
+            <ul>
+              {teamAuthorizations.map(({ teamId, teamName, memberRef, practitioner }) => (
+                <li key={`${teamId}|${memberRef}`}>
+                  <span>
+                    <strong>{practitioner}</strong>
+                    {teamName && <span className="block">{teamName}</span>}
+                    <span className="block font-medium">Team access is active</span>
+                  </span>
+                  <span className="share-access-history-actions">
+                    <button type="button" className="btn btn-stripped" onClick={() => onOpenTeam(teamId)}>Open the team</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
 
         {phase.kind === "showing" && (
@@ -339,7 +435,6 @@ export const ShareAccessDialog = ({ open, onOpenChange, service, onApproved, onO
             <p className="share-access-note" role="status">
               {phase.name} can now message you and join case conferences about your care. You can stop sharing from the team at any time.
             </p>
-            {!showHistory && availability && <p className="share-access-note">{availability}</p>}
             <button type="button" className="btn btn-stripped share-access-doc-toggle" onClick={() => void toggleSignedCopy(phase.offerRef)}>
               {signedCopy !== null ? "Hide your signed authorization" : "Read your signed authorization"}
             </button>

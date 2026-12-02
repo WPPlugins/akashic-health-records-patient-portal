@@ -1,3 +1,4 @@
+import { minimumSearchHint } from '../../utils/searchQuery';
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { IValueSet, useValueSetServiceContext } from "../../services";
@@ -62,6 +63,7 @@ const LabTestPicker = ({
   const [query, setQuery] = useState(initialQuery);
   const [state, setState] = useState<SearchState>({ status: "idle" });
   const searchIdRef = useRef(0);
+  const canSearch = query.trim().length >= MIN_SEARCH_CHARS;
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -152,7 +154,10 @@ const LabTestPicker = ({
         onChange={(event) => setQuery(event.target.value)}
       />
 
-      {state.status === "searching" && (
+      {!disabled && query && !canSearch && (
+        <p className="text-sm text-muted-foreground" role="status">{minimumSearchHint(MIN_SEARCH_CHARS)}</p>
+      )}
+      {canSearch && state.status === "searching" && (
         <p className="text-sm text-muted-foreground">Searching…</p>
       )}
 
@@ -182,7 +187,7 @@ const LabTestPicker = ({
       {/* THE DISTINCTION THIS COMPONENT EXISTS FOR. "Nothing matched" invites a different search;
           "the lookup is unavailable" tells the practitioner the tool is broken and that ordering by
           name is the way through. Rendering one message for both is what hid the defect for weeks. */}
-      {state.status === "unavailable" && (
+      {canSearch && state.status === "unavailable" && (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>
@@ -192,7 +197,7 @@ const LabTestPicker = ({
         </Alert>
       )}
 
-      {state.status === "none" && (
+      {canSearch && state.status === "none" && (
         <p className="text-sm text-muted-foreground">
           No test matched that. Check the spelling, or order it by name below.
         </p>
@@ -201,14 +206,14 @@ const LabTestPicker = ({
       {/* SAYING SO, rather than handing over a quietly mixed list. The order carries a kind and the
           results here may not match it, and a picker that hides that is how an ultrasound was filed
           as laboratory work. */}
-      {state.status === "results" && kind && !state.filteredByKind && (
+      {canSearch && state.status === "results" && kind && !state.filteredByKind && (
         <p className="text-sm text-amber-ink">
           These results may include some that are not {kind === "imaging" ? "imaging" : "lab tests"}.
           Check each one before ordering.
         </p>
       )}
 
-      {state.status === "results" && (
+      {canSearch && state.status === "results" && (
         <ul className="divide-y rounded-md border">
           {state.results.map((coding) => (
             <li key={`${coding.system}|${coding.code}`}>

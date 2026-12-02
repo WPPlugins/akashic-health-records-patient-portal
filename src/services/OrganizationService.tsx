@@ -60,6 +60,8 @@ export interface MyPracticeHostname {
 }
 
 const API_URL = environment.fhirBaseApi;
+// The public address lookup lasts for the document, including across organization provider remounts.
+const hostedPracticeLookups = new Map<string, Promise<PracticeHostname>>();
 // Form notification and referral routing settings are served by the intake stack (10-fhir-intake.yaml).
 const INTAKE_API_URL = environment.fhirIntakeApi;
 
@@ -138,12 +140,19 @@ export const useOrganizationService = () => {
  * server we could not reach - `classifyOrgFetchFailure` is what tells them apart, and the two have
  * opposite consequences for the session.
  */
-    const resolvePracticeHostname = useCallback(async (label: string): Promise<PracticeHostname> => {
+    const resolvePracticeHostname = useCallback((label: string): Promise<PracticeHostname> => {
         // The live stack in every mode: the address names the live practice, and the sandbox holds none.
-        return get<PracticeHostname>(
-            `${environment.liveFhirBaseApi}/practice-hostname/${encodeURIComponent(label)}`,
-            { bypassAuth: true, bypassOrganization: true }
-        );
+        const url = `${environment.liveFhirBaseApi}/practice-hostname/${encodeURIComponent(label)}`;
+        const held = hostedPracticeLookups.get(url);
+        if (held) return held;
+
+        const result = get<PracticeHostname>(url, { bypassAuth: true, bypassOrganization: true })
+            .catch(error => {
+                hostedPracticeLookups.delete(url);
+                throw error;
+            });
+        hostedPracticeLookups.set(url, result);
+        return result;
     }, [get]);
 
     const findPracticePortals = useCallback(async (query: string, options?: { signal?: AbortSignal }): Promise<PracticeDirectory> => {

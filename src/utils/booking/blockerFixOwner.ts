@@ -27,6 +27,10 @@ const ORGANIZATION_POLICIES: FixOwner = {
   section: 'organization',
   where: 'Organization → appointment policies',
 };
+const PRACTICE_VIDEO_VISITS: FixOwner = {
+  section: 'organization',
+  where: 'Practice → Practice Dashboard → Run video visits',
+};
 const STAFF_ROLES: FixOwner = { section: 'staff', where: 'Staff → the provider → Roles' };
 // Named separately from STAFF_ROLES because the seat is a DIFFERENT tab, and sending somebody to Roles
 // for it is the specific dead end this avoids: the guidance named a screen where the
@@ -35,7 +39,7 @@ const STAFF_WORKSPACES: FixOwner = {
   section: 'staff',
   where: 'Staff → the provider → Workspaces → Enable as a clinician',
 };
-const STAFF_SERVICES: FixOwner = { section: 'staff', where: 'Staff → the provider → Services' };
+const STAFF_SERVICES: FixOwner = { section: 'staff', where: 'Staff → the provider → Services Offered' };
 const SCHEDULES: FixOwner = { section: 'schedules', where: 'Schedules → the schedule block' };
 
 const OWNERS: Record<BookabilityBlocker, FixOwner> = {
@@ -62,11 +66,9 @@ const OWNERS: Record<BookabilityBlocker, FixOwner> = {
   // exactly one of the three. Naming a screen where the control is not is the dead end this table exists
   // to prevent, and it is worse than saying nothing.
   //
-  // Verified against the running product rather than the design alone: the org toggle is the "Offer
-  // video visits" checkbox under Organization -> How this practice takes appointments; per-service video
-  // is the practitioner's own "Do you deliver this service by video?" on their Services Offered tab; and
-  // the block's is "Also offer this block by video" on the schedule block itself.
-  ORG_TELEHEALTH_DISABLED: ORGANIZATION_POLICIES,
+  // Run video visits opens the practice's Offer video visits setting. The provider's setting is under
+  // Services Offered, and the block's Also offer this block by video setting is on the schedule itself.
+  ORG_TELEHEALTH_DISABLED: PRACTICE_VIDEO_VISITS,
   SERVICE_NOT_TELEHEALTH_ELIGIBLE: STAFF_SERVICES,
   NO_VIRTUAL_LOCATION_ON_BLOCK: SCHEDULES,
 };
@@ -80,6 +82,12 @@ export interface FixGuidance {
 }
 
 export function fixGuidance(code: BookabilityBlocker, viewerCanManageSection: boolean): FixGuidance {
+  if (code === 'ORG_TELEHEALTH_DISABLED') {
+    const setting = 'Offer video visits in Booking rules';
+    return viewerCanManageSection
+      ? { actionable: true, text: `On the Practice Dashboard, open Run video visits. Turn on ${setting}.` }
+      : { actionable: false, text: `Ask a practice administrator to turn on ${setting}.` };
+  }
   if (code === 'BLOCK_NO_ONLINE_START') {
     return viewerCanManageSection
       ? { actionable: true, text: 'Add longer hours in Schedules or review the visit length and online booking window.' }

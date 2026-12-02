@@ -10,6 +10,7 @@ import { blockerCopy, byDesignCopy, widenerCopy } from '../../utils/booking/book
 import { bucketCombinations } from '../../utils/booking/bookabilityBuckets';
 import { fixGuidance, fixOwnerFor } from '../../utils/booking/blockerFixOwner';
 import type { BookabilityBlocker } from '../../utils/booking/bookabilityReasons';
+import { formatFhirPeriod } from '../../utils/fhirPeriod';
 import './BookabilityPanel.css';
 
 const STAFF_BOOKED: ReadonlySet<BookabilityBlocker | undefined> = new Set([
@@ -17,6 +18,8 @@ const STAFF_BOOKED: ReadonlySet<BookabilityBlocker | undefined> = new Set([
   'NOT_SELF_BOOKABLE_PRACTITIONER',
   'NOT_SELF_BOOKABLE_BLOCK',
 ]);
+const VIDEO_OFF = 'ORG_TELEHEALTH_DISABLED';
+const BOOKING_OFF = 'BLOCK_BOOKING_DISABLED';
 
 // "Why doesn't Dr. Chen show up for a Cleaning at Westside?" - answered at three scopes from one component.
 //
@@ -43,7 +46,7 @@ const BookabilityPanel = ({ scope, input, report, canManageSection, defaultOpen,
   const result = useMemo(() => input ? resolveScope(scope, input) : report, [scope, input, report]);
   const [open, setOpen] = useState(defaultOpen ?? scope.kind === 'schedule');
 
-  const { combinations, totalCount, orgCatalogSize, orgLocationCount } = result;
+  const { combinations, bookingDisabledBlocks, totalCount, orgCatalogSize, orgLocationCount } = result;
 
   // Only GAPS count as problems. A combination the practice deliberately configured is working as
   // configured, and counting it here would flag a correct decision as a fault.
@@ -57,16 +60,27 @@ const BookabilityPanel = ({ scope, input, report, canManageSection, defaultOpen,
   const { gaps, byDesign: deliberate, bookable } = useMemo(() => bucketCombinations(combinations), [combinations]);
 
   // A service turned off for patients stays in the list with a line saying staff book it, rather than vanishing.
-  const staffBooked = deliberate.filter((c) => STAFF_BOOKED.has(c.blockers[0]));
-  const byDesign = deliberate.filter((c) => !STAFF_BOOKED.has(c.blockers[0]));
+  const staffBooked = deliberate.filter((c) => c.staffBookable && STAFF_BOOKED.has(c.blockers[0]));
+  const byDesign = deliberate.filter((c) => !c.staffBookable || !STAFF_BOOKED.has(c.blockers[0]));
+
+  // The settings list already shows the booking switch for each individual block.
+  const unbookable = gaps.flatMap((c) => {
+    if (!bookingDisabledBlocks.length || !c.blockers.includes(BOOKING_OFF)) return [c];
+    const blockers = c.blockers.filter((blocker) => blocker !== BOOKING_OFF);
+    return blockers.length ? [{ ...c, blockers }] : [];
+  });
+
+  // An unavailable headline counts the rows that appear when the report is expanded.
+  const showUnavailableCount = gaps.length > 0 || (scope.kind === 'practitioner' && bookable.length === 0);
+  const unavailableCount = staffBooked.length + unbookable.length + bookingDisabledBlocks.length + byDesign.length;
 
   // NEVER say "combinations" - that is the resolver's unit, not an operator's. A practice thinks
   // "Dr. Chen, Cleaning, Westside", so the panel names the actual things throughout.
   const headline = (() => {
-    if (totalCount === 0) return 'Nothing set up here yet';
-    if (gaps.length > 0) {
-      return `${gaps.length} ${gaps.length === 1 ? 'thing patients' : 'things patients'} can’t book`;
+    if (showUnavailableCount && unavailableCount > 0) {
+      return `${unavailableCount} ${unavailableCount === 1 ? 'thing patients' : 'things patients'} can’t book`;
     }
+    if (totalCount === 0) return 'Nothing set up here yet';
     // A row is a service with a provider at a location; the headline names services, so it counts them.
     const services = new Set(bookable.map((c) => c.serviceId ?? c.serviceName)).size;
     return `Patients can book ${services} ${services === 1 ? 'service' : 'services'}${
@@ -81,7 +95,17 @@ const BookabilityPanel = ({ scope, input, report, canManageSection, defaultOpen,
     [combinations],
   );
 
-  const unbookable = gaps;
+  const bookingOffGuidance = bookingDisabledBlocks.length > 0 && bookable.length === 0
+    ? fixGuidance(BOOKING_OFF, canManageSection(fixOwnerFor(BOOKING_OFF).section)).text
+    : undefined;
+  const renderVideoGuidance = (blockers: readonly BookabilityBlocker[]) => {
+    if (!blockers.includes(VIDEO_OFF)) return null;
+    const guidance = fixGuidance(VIDEO_OFF, canManageSection(fixOwnerFor(VIDEO_OFF).section));
+    return <span className="block text-xs text-muted-foreground">
+      {blockers[0] !== VIDEO_OFF && <span className="block">{blockerCopy(VIDEO_OFF)}</span>}
+      {guidance.text}
+    </span>;
+  };
 
   return (
     <div className={`rounded-md border ${className ?? ''}`}>
@@ -139,7 +163,7 @@ const BookabilityPanel = ({ scope, input, report, canManageSection, defaultOpen,
             <ul className={`flex flex-col gap-3 overflow-x-auto ${bookable.length > 0 ? 'mt-3 border-t pt-2' : ''}`}>
               {unbookable.map((c) => {
                 const [first] = c.blockers;
-                const guidance = first
+                const guidance = first && first !== VIDEO_OFF
                   ? fixGuidance(first, canManageSection(fixOwnerFor(first).section))
                   : undefined;
                 return (
@@ -156,24 +180,27 @@ const BookabilityPanel = ({ scope, input, report, canManageSection, defaultOpen,
                     {guidance && (
                       <span className="text-xs text-muted-foreground">{guidance.text}</span>
                     )}
+                    {renderVideoGuidance(c.blockers)}
                   </li>
                 );
               })}
             </ul>
           )}
 
-          {/* Deliberate configuration, NOT faults — neutral styling, never amber, and always paired with the
-              other half of the truth so nobody "fixes" a decision the practice made on purpose. */}
-          {byDesign.length > 0 && (
+          {(byDesign.length > 0 || bookingDisabledBlocks.length > 0) && (
             <div className="mt-3 border-t pt-2">
-              {/* 🚨 CARD 156 — WAS "Staff-booking only (by design)", which this section can no longer
-                  promise. It now also holds telehealth by-design rows, and staff CANNOT book those: a
-                  practice with video off cannot take a video booking from the front desk either. The
-                  heading states only the framing; whether staff can still book is per-row, and
-                  `byDesignCopy` already appends "Staff can still book it for a patient" exactly where
-                  `isPatientOnly` is true. */}
-              <p className="text-xs font-medium">Set up this way on purpose</p>
+              <p className="text-xs font-medium">Settings that limit booking</p>
               <ul className="mt-1 flex flex-col gap-1 text-xs text-muted-foreground">
+                {bookingDisabledBlocks.map((block, index) => (
+                  <li key={block.id ?? index} className="ahr-bookability__row">
+                    <span className="font-medium">
+                      {[...block.locationNames, block.periodLabel ?? formatFhirPeriod(block.period, ' – ')].filter(Boolean).join(' · ')}
+                    </span>
+                    {block.hours && <span className="block">{block.hours}</span>}
+                    <span className="block">{blockerCopy(BOOKING_OFF)}</span>
+                    {bookingOffGuidance && <span className="block">{bookingOffGuidance}</span>}
+                  </li>
+                ))}
                 {byDesign.map((c) => {
                   const [first] = c.blockers;
                   return (
@@ -182,7 +209,8 @@ const BookabilityPanel = ({ scope, input, report, canManageSection, defaultOpen,
                       className="ahr-bookability__row"
                     >
                       {c.practitionerName} · {c.serviceName} · {c.locationName} —{' '}
-                      {first ? byDesignCopy(first) : 'Staff can book this; patients can’t self-book it.'}
+                      {first ? (c.staffBookable ? byDesignCopy(first) : blockerCopy(first)) : 'Not bookable by patients.'}
+                      {renderVideoGuidance(c.blockers)}
                     </li>
                   );
                 })}

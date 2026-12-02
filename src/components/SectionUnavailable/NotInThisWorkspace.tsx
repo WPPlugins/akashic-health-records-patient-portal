@@ -30,9 +30,9 @@ const NotInThisWorkspace = ({ workspace, includedIn, unavailableMessage }: { wor
   );
 };
 
-// The workspaces the patient list and the chart already admit themselves; these only refuse before they mount.
+// Receptionist can open the patient list. A staff chart needs the Practitioner workspace.
 export const PATIENT_LIST_WORKSPACES: readonly string[] = [STAFF_WORKSPACES.PRACTITIONER, STAFF_WORKSPACES.RECEPTIONIST];
-export const CHART_WORKSPACES: readonly string[] = [...PATIENT_LIST_WORKSPACES, "Patient", "RelatedPerson"];
+export const CHART_WORKSPACES: readonly string[] = [STAFF_WORKSPACES.PRACTITIONER, "Patient", "RelatedPerson"];
 
 /**
  * Renders the page only in these workspaces, and says so in place otherwise. Nothing of it mounts until a workspace

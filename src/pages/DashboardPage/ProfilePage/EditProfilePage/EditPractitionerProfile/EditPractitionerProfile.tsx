@@ -29,7 +29,7 @@ import { useScheduleServiceContext } from '../../../../../services';
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName.tsx';
 import { getLoginEmail } from '../../../../../utils/cognitoIdentity.ts';
 import { holdsClinicalRole } from '../../../../../utils/staffRoleCatalog';
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../../../../components/ui/dialog';
+import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../../../../components/ui/dialog';
 import { describeWriteFailure, ownFailureSentence } from '../../../../../utils/fetchFailureMessage';
 import { isSaveRetired, isSaveTimedOut, useSaveScope } from '../../../../../utils/saveOperation';
 import {
@@ -657,6 +657,13 @@ const EditPractitionerProfile: React.FC<EditPractitionerProfileProps> = ({ pract
                             </div>
 
                             <DialogFooter>
+                                {isActive && (
+                                    <DialogClose asChild>
+                                        <button type="button" className="btn btn-amber" disabled={togglingActivation}>
+                                            Keep active
+                                        </button>
+                                    </DialogClose>
+                                )}
                                 <button
                                     type="button"
                                     className={`${isActive ? 'btn btn-red-ghost' : 'btn btn-green-ghost'}${togglingActivation ? ' btn-busy' : ''}`}

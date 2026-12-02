@@ -100,7 +100,7 @@ export const formatTimeOfDay = (dateString: string | undefined): string => {
         : new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(date);
 };
 
-export const formatDateTime =(dateString: string | undefined): string => {
+export const formatDateTime = (dateString: string | undefined, hour: 'numeric' | '2-digit' = '2-digit'): string => {
     if (!dateString) return '';
     // A date with no time is shown without one, never as midnight.
     if (!dateString.includes('T')) return formatDate(dateString);
@@ -111,7 +111,7 @@ export const formatDateTime =(dateString: string | undefined): string => {
             year: 'numeric',
             month: 'short',
             day: 'numeric',
-            hour: '2-digit',
+            hour,
             minute: '2-digit',
             timeZoneName: 'short'
         }).format(date);

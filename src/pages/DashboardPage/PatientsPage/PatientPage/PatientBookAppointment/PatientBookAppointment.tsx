@@ -122,9 +122,8 @@ import { useSeatStanding } from '../../../../../utils/seatStanding';
 import { usePatientBookingSeat } from '../../../../../hooks/usePatientBookingSeat';
 import { schedulePractitionerName } from "../../../../../utils/booking/schedulePractitionerName";
 import { schedulePractitionerId } from "../../../../../utils/booking/schedulePractitioner";
-import { matchSchedules, evaluateScheduleMatch, offeredServices, type MatchContext } from "../../../../../utils/booking/matchSchedules";
-import { softConstraints } from "../../../../../utils/booking/softConstraints";
-import { deadEndText } from "../../../../../utils/booking/explainDeadEnd";
+import { matchSchedules, matchingVideoPeriodEnded, offeredServices, type MatchContext, type MatchCriteria } from "../../../../../utils/booking/matchSchedules";
+import { practitionerDeadEndText } from "../../../../../utils/booking/explainDeadEnd";
 import { describeNothingToOffer, type NothingToOffer } from "../../../../../utils/booking/nothingToOffer";
 import { availabilityWindowsFor } from "../../../../../utils/booking/scheduleYieldsTimes";
 import { offerablePractitionerSchedules, opensFrom } from "../../../../../utils/booking/offerablePractitioners";
@@ -284,6 +283,7 @@ type AppointmentFormData = Omit<
 // for "nothing chosen yet" (the Select shows its placeholder); ANY_LOCATION is a real, distinct selection
 // that schedulesMatching treats the same as "no location constraint" when narrowing schedules.
 const ANY_LOCATION = "__all__";
+const VIDEO_PERIOD_ENDED_MESSAGE = "The video schedule for this visit has ended.";
 
 function formatDateOnly(date: Date | null) {
   return date
@@ -1384,7 +1384,7 @@ const PatientBookAppointment = ({
   }, [extractReferenceId, extractReferenceType, practitionersList]);
 
   const staffSeatStanding = useSeatStanding();
-  const patientSeatStanding = usePatientBookingSeat(bookingOrg?.id, viewerIsPatient);
+  const { seat: patientSeatStanding, retry: retryPatientBookingSeat } = usePatientBookingSeat(bookingOrg?.id, viewerIsPatient);
   const seatStanding = viewerIsPatient ? patientSeatStanding : staffSeatStanding;
   const bookableSchedules = useMemo(
     () =>
@@ -2149,6 +2149,11 @@ const PatientBookAppointment = ({
    * over the SAME list the picker renders - so what is recommended, what is offered and what is
    * accepted cannot disagree.
    */
+  const videoPeriodEndedFor = useCallback((criteria: MatchCriteria) =>
+    matchingVideoPeriodEnded(bookableSchedules, criteria, scheduleMatchContext, new Date(), (schedule) =>
+      resolveBookingTimeZone({ site: scheduleSiteFor(schedule, getScheduleRole(schedule), locationsList), organization: bookingOrg }),
+    ), [bookableSchedules, scheduleMatchContext, getScheduleRole, locationsList, bookingOrg]);
+
   /**
    * WHY THE PRACTITIONER LIST IS EMPTY, AND WHICH CHOICE TO CHANGE.
    *
@@ -2156,9 +2161,7 @@ const PatientBookAppointment = ({
    * had to open a picker to be told it had nothing in it, and was then left to guess which of their
    * three choices to undo. That guess is the reason the assist exists.
    *
-   * BOTH HALVES COME FROM THE MATCHER and neither is invented here. The blockers are what
-   * `evaluateScheduleMatch` recorded for these exact criteria, and the remedy is one `softConstraints`
-   * proved would open something - so this can never name a combination the picker would then refuse.
+   * The explanation uses the same matching criteria as the picker.
    *
    * ONLY WHEN THE LIST IS ACTUALLY EMPTY. Somebody with options is not asking what to give up, and a
    * panel explaining a dead end to a person who has not reached one is the noise this feature exists to
@@ -2168,19 +2171,11 @@ const PatientBookAppointment = ({
     if (practitionerOptions.length > 0) return undefined;
 
     const criteria = { service: selectedServiceFilter, location: selectedLocationFilter };
-    // Every blocker these criteria produced, across every schedule. `explainDeadEnd` sorts them and
-    // takes the leading one, so that decision stays in one place rather than being made twice.
-    const blockers = Array.from(
-      new Set(
-        bookableSchedules.flatMap(
-          (schedule) => evaluateScheduleMatch(schedule, criteria, scheduleMatchContext).blockers,
-        ),
-      ),
-    );
-
-    return deadEndText(blockers, softConstraints(bookableSchedules, criteria, scheduleMatchContext));
+    if (videoPeriodEndedFor(criteria)) return `${VIDEO_PERIOD_ENDED_MESSAGE} Contact the practice for help booking.`;
+    return practitionerDeadEndText(bookableSchedules, criteria, scheduleMatchContext);
   }, [
     practitionerOptions,
+    videoPeriodEndedFor,
     bookableSchedules,
     scheduleMatchContext,
     selectedServiceFilter,
@@ -3049,7 +3044,7 @@ const PatientBookAppointment = ({
           SAME words, so a patient meets one sentence in this product rather than two versions of it -
           change one and you have to change the other. */}
       <p className="ahr-field-help self-booking-emergency px-2 pb-2">
-        If emergency, call 911 or go to nearest emergency room.
+        In an emergency, call 911 or go to the nearest emergency room.
       </p>
       </div>
 
@@ -3142,12 +3137,13 @@ const PatientBookAppointment = ({
                 </div>
               ) : cliniciansUnread ? (
                 <div role="status" className="ak-notice flex-wrap" data-testid="clinicians-unread">
-                  We could not check which practitioners are available.
+                  We couldn’t check which clinicians are available.
                   <button type="button" className="btn btn-blue ml-2" onClick={() => void refreshHomeClinicians()}>Retry</button>
                 </div>
               ) : bookingSeatUnavailable ? (
                 <div role="status" className="ak-notice flex-wrap">
-                  We could not check which practitioners are available. The choices will refresh shortly.
+                  We couldn’t check which clinicians are available.
+                  <button type="button" className="btn btn-blue ml-2" onClick={retryPatientBookingSeat}>Try again</button>
                 </div>
               ) : offersNothingOnline ? (
                 <div className="ak-notice flex-wrap" data-testid="nothing-to-offer">
@@ -3341,7 +3337,7 @@ const PatientBookAppointment = ({
                                 {s.display}
                                 {recommended && <span className="self-booking-recmd">Recommended</span>}
                               </span>
-                              <span className="self-booking-sug-why">{s.rationale}</span>
+                              {recommended && <span className="self-booking-sug-why">Matches what you asked for.</span>}
                             </button>
                           );
                         })}
@@ -3602,15 +3598,22 @@ const PatientBookAppointment = ({
                   )?.value;
 
                   if (noAvailability) {
+                    const expiredVideo = videoPeriodEndedFor({
+                      service: selectedServiceFilter,
+                      location: selectedLocationFilter,
+                      practitionerId: practitioner?.id,
+                    });
                     return (
                       <div className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 mt-2 md:col-span-2">
                         <Phone className="mt-0.5 h-4 w-4 shrink-0" />
                         <p>
-                          Online scheduling for{" "}
-                          <span className="font-semibold">
-                            {selectedPractitioner?.name ?? "this provider"}
-                          </span>{" "}
-                          is not currently available.{" "}
+                          {expiredVideo ? VIDEO_PERIOD_ENDED_MESSAGE : <>
+                            Online scheduling for{" "}
+                            <span className="font-semibold">
+                              {selectedPractitioner?.name ?? "this provider"}
+                            </span>{" "}
+                            is not currently available.
+                          </>}{" "}
                           {practitionerPhone ? (
                             <>
                               Please call{" "}

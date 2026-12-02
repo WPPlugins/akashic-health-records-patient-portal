@@ -92,12 +92,15 @@ function PracticeUsage({ organizationId, range, refresh }: { organizationId: str
             <h3 className="ak-card__title">{title}</h3>
             {range && <p className="ak-card__meta">{formatRange(range.start, range.end)} · All locations · UTC</p>}
             {read.state === 'ready' && (
-                <dl className="ak-facts">
-                    <div className="ak-facts__item"><dt>Eligibility checks</dt><dd>{read.usage.checks.toLocaleString()}</dd></div>
-                    <div className="ak-facts__item"><dt>Claims</dt><dd>{read.usage.claims.toLocaleString()}</dd></div>
-                    <div className="ak-facts__item"><dt>Payment reports</dt><dd>{read.usage.paymentReports.toLocaleString()}</dd></div>
-                    <div className="ak-facts__item"><dt>Total cost</dt><dd>{formatMoney(read.usage.costCents)}</dd></div>
-                </dl>
+                <>
+                    <dl className="ak-facts">
+                        <div className="ak-facts__item"><dt>Billed eligibility checks</dt><dd>{read.usage.checks.toLocaleString()}</dd></div>
+                        <div className="ak-facts__item"><dt>Claims</dt><dd>{read.usage.claims.toLocaleString()}</dd></div>
+                        <div className="ak-facts__item"><dt>Payment reports</dt><dd>{read.usage.paymentReports.toLocaleString()}</dd></div>
+                        <div className="ak-facts__item"><dt>Total cost</dt><dd>{formatMoney(read.usage.costCents)}</dd></div>
+                    </dl>
+                    <p className="ak-card__meta">Test checks are free.</p>
+                </>
             )}
             {read.state === 'loading' && <p role="status">Loading insurance claims usage…</p>}
             {read.state === 'unavailable' && <p role="status">We do not have insurance claims usage for part of this date range.</p>}

@@ -28,6 +28,7 @@ import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSourc
 import { isCurrent } from '../../../../utils/patientHealthSummary';
 import { groupConditionConcepts, groupConditionRecords } from '../../../../utils/conditionDisplayGroups';
 import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
+import { RecordNameFilter, matchesRecordName } from '../../../../components/RecordNameFilter/RecordNameFilter';
 
 import { visitLine } from '../../../../utils/visitLine';
 
@@ -107,12 +108,17 @@ const Conditions = () => {
 
     // The patient's page has Current and History tabs; Current counts what the Conditions heading counts.
     const [tab, setTab] = useState<RecordTab>('current');
+    const [nameQuery, setNameQuery] = useState('');
+    const searching = Boolean(nameQuery.trim());
     const currentHeadings = viewerIsPatientSide
         ? groupConditionConcepts(groupConditionRecords(practiceView.shown.filter(isCurrent))) : [];
     const pastHeadings = viewerIsPatientSide
         ? groupConditionConcepts(groupConditionRecords(practiceView.shown.filter((condition) => !isCurrent(condition)))) : [];
     const headings = viewerIsPatientSide
-        ? (tab === 'current' ? currentHeadings : pastHeadings)
+        ? (searching
+            ? groupConditionConcepts(groupConditionRecords(practiceView.shown))
+                .filter(records => records.some(record => matchesRecordName(nameQuery, formatFhirCodeableConcept(record.code))))
+            : tab === 'current' ? currentHeadings : pastHeadings)
         : groupConditionConcepts(groupImportedCopies(practiceView.shown));
 
     const { requestCorrection, error: correctionError, recovery: correctionRecovery } = useRequestRecordCorrection(
@@ -227,6 +233,9 @@ const Conditions = () => {
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
                         {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordNameFilter label="Filter conditions by name" value={nameQuery} onChange={setNameQuery} />
+                        )}
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && !searching && (
                             <RecordTabs
                                 tab={tab}
                                 onChange={setTab}
@@ -236,7 +245,7 @@ const Conditions = () => {
                             />
                         )}
                         {viewerIsPatientSide && headings.length === 0 && practiceView.shown.length !== 0 && (
-                            <p className="text-sm text-secondary">{tab === 'current' ? 'No current conditions recorded.' : 'No past conditions recorded.'}</p>
+                            <p className="text-sm text-secondary" role="status">{searching ? 'No conditions match that name.' : tab === 'current' ? 'No current conditions recorded.' : 'No past conditions recorded.'}</p>
                         )}
                         {headings.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>

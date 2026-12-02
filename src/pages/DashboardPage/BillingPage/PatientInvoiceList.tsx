@@ -16,7 +16,7 @@
 // own dialog (same shape as Task 8's InvoiceList.tsx).
 // "New Invoice" (canManage only) is always self-contained here - InvoiceEditor is already an overlay
 // dialog with its own Save/Issue actions, so there's no Back-button coordination needed either way.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Invoice } from 'fhir/r4';
 import {
@@ -53,6 +53,7 @@ import { dismissPaymentReturnEntry } from '../../../utils/paymentReturnEntry';
 import { useCurrentBillingAccess } from '../../../hooks/useCurrentBillingAccess.tsx';
 import { createdAtOrganization } from '../../../utils/createdAtOrganization';
 import { usePatientBills, type PatientBills } from './usePatientBills';
+import { useIssuedBillNotice } from './useIssuedBillNotice';
 import { isOrglessPatientsHost } from '../../../utils/hostedMount';
 import './PatientInvoiceList.css';
 
@@ -107,8 +108,13 @@ const NO_PRACTICE_BILLS: PatientBills = { loading: false, bills: [], failed: [],
 const answeredInFull = (bills: PatientBills) => bills.failed.length === 0 && bills.truncated.length === 0
     && bills.unresolved === 0 && !bills.discoveryFailed;
 
-const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practiceBills: hostBills, onInvoicePaid }: PatientInvoiceListProps & { practiceBills?: PatientBills; onInvoicePaid?: () => void }) => {
+const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practiceBills: hostBills, onInvoicePaid, onSocketRecovery }: PatientInvoiceListProps & {
+    practiceBills?: PatientBills;
+    onInvoicePaid?: () => void;
+    onSocketRecovery?: () => void;
+}) => {
     const { actingAs } = useAuthServiceContext();
+    const documentLabel = patientPay ? 'Bill' : 'Invoice';
     const subject = caregiverRecordSubject(patientPay ? actingAs : undefined);
     const { patientState } = usePatientServiceContext();
     const patientId = patientState?.id;
@@ -134,6 +140,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
     const { fetchInvoicesForPatient, invoiceList, setInvoiceList } = useInvoiceServiceContext();
 
     const [invoices, setInvoices] = useState<Invoice[]>([]);
+    const issuedReads = useRef(new Map<string, Invoice>());
     const [loading, setLoading] = useState(false);
     /**
  * HAS THE SERVER BEEN ASKED YET? - and it is NOT the same question as `loading`.
@@ -156,6 +163,8 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
     // Bumped by the payment-return poll to force a re-fetch once a payment is confirmed (the live
     // broadcast may also flip the row; both converging is fine).
     const [reloadNonce, setReloadNonce] = useState(0);
+    const [recoveryNonce, setRecoveryNonce] = useState(0);
+    const readRecovery = useRef(recoveryNonce);
     const [refundRefresh, setRefundRefresh] = useState(0);
     const refreshRefunds = () => setRefundRefresh(value => value + 1);
     useRereadOnReturn(refreshRefunds, patientPay && billingReadable);
@@ -168,6 +177,27 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
     // the practice that owns it (usePatientBills). Anywhere else this list reads as it always has.
     const onPatientsHost = Boolean(hostBills);
     const practiceBills = hostBills ?? NO_PRACTICE_BILLS;
+    const clinicId = currentOrganization?.id;
+    useIssuedBillNotice(patientId, onPatientsHost ? undefined : clinicId,
+        patientPay && billingReadable && (onPatientsHost || Boolean(clinicId)), (invoice, practiceId) => {
+            if (onPatientsHost) {
+                practiceBills.acceptRead(invoice, practiceId, true);
+                return;
+            }
+            const id = invoice.id as string;
+            const held = issuedReads.current.get(id);
+            if (held && compareVersions(held, invoice) === 1) return;
+            issuedReads.current.set(id, invoice);
+            setInvoices(current => {
+                const previous = current.find(bill => bill.id === id);
+                if (!previous) return [...current, invoice];
+                if (compareVersions(previous, invoice) === 1) return current;
+                return current.map(bill => bill.id === id ? invoice : bill);
+            });
+        }, () => {
+            if (onSocketRecovery) onSocketRecovery();
+            else setRecoveryNonce(nonce => nonce + 1);
+        });
     const shownInvoices = useMemo(
         () => (onPatientsHost ? practiceBills.bills.map((entry) => entry.invoice) : invoices),
         [onPatientsHost, practiceBills.bills, invoices],
@@ -206,15 +236,26 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
     useEffect(() => {
         if (!patientId || onPatientsHost || !billingReadable) return;
         let active = true;
-        setLoading(true);
-        setLoadError(undefined);
+        const recovering = readRecovery.current !== recoveryNonce;
+        readRecovery.current = recoveryNonce;
+        if (!recovering) {
+            setLoading(true);
+            setLoadError(undefined);
+        }
         fetchInvoicesForPatient(patientId)
             .then((fetched) => {
                 if (!active) return;
-                setInvoices(fetched);
+                setLoadError(undefined);
+                const indexed = new Set(fetched.map(invoice => invoice.id));
+                const verified = fetched.map(invoice => {
+                    const recent = invoice.id && issuedReads.current.get(invoice.id);
+                    if (recent && compareVersions(recent, invoice) === 1) return recent;
+                    if (invoice.id) issuedReads.current.delete(invoice.id);
+                    return invoice;
+                });
+                setInvoices([...verified, ...[...issuedReads.current.values()].filter(invoice => !indexed.has(invoice.id))]);
                 setInvoiceList((prev) => {
-                    const fetchedIds = new Set(fetched.map((invoice) => invoice.id));
-                    return [...prev.filter((invoice) => !fetchedIds.has(invoice.id)), ...fetched];
+                    return [...prev.filter((invoice) => !indexed.has(invoice.id)), ...verified];
                 });
             })
             .catch((fetchError) => {
@@ -234,7 +275,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
         return () => { active = false; };
         // reloadNonce re-runs this fetch after a confirmed payment; patientId is the primary key.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [patientId, reloadNonce, billingReadable]);
+    }, [patientId, reloadNonce, billingReadable, onPatientsHost, recoveryNonce]);
 
     // Fold live broadcast updates for this patient (already scoped by useFhirInvoiceBroadcast above) into
     // the locally-rendered list. Invoices aren't archived/deleted in normal use (see InvoiceDetail's own
@@ -249,7 +290,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                 const index = next.findIndex((invoice) => invoice.id === incoming.id);
                 if (index === -1) {
                     next = [...next, incoming];
-                } else if (next[index] !== incoming) {
+                } else if (next[index] !== incoming && compareVersions(next[index], incoming) !== 1) {
                     next = next.map((invoice, i) => (i === index ? incoming : invoice));
                 }
             }
@@ -414,7 +455,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                     title={canManage ? 'No invoices for this patient' : 'No bills yet'}
                     description={canManage
                         ? 'Use New Invoice above to bill for a visit.'
-                        : 'No invoices yet. Invoices appear here when a practice issues them, with the amount owed and due date.'}
+                        : 'Bills appear here when a practice sends them. Each bill shows the amount due and the due date.'}
                 />
             ) : (
                 // Separate lifted cards, three lines at every width, as the deck's phone, tablet and
@@ -442,7 +483,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                                 key={invoice.id}
                                 type="button"
                                 aria-label={invoiceRowLabel({
-                                    number: String(invoiceNumberOf(invoice) ?? invoice.id),
+                                    title: `${documentLabel} ${invoiceNumberOf(invoice) ?? invoice.id}`,
                                     issuedBy: practice,
                                     date: billDateLine(invoice, state),
                                     total: formatMoney(invoiceTotalCents(invoice)),
@@ -456,7 +497,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                             >
                                 <span className="ahr-bill-l1">
                                     <b className="ahr-list-card-title">
-                                        Invoice {invoiceNumberOf(invoice) ?? invoice.id}
+                                        {documentLabel} {invoiceNumberOf(invoice) ?? invoice.id}
                                     </b>
                                     {refund ? <span className="ahr-bill-mark shrink-0 text-secondary">{refund}</span>
                                         : <InvoiceStatusMark state={state} className="ahr-bill-mark" />}
@@ -521,7 +562,7 @@ const InvoiceListBody = ({ canManage, onOpenInvoice, patientPay = false, practic
                         <DialogHeader className="ahr-bill-dialog-top">
                             <span className="ahr-bill-dialog-ttl">
                                 <DialogTitle>
-                                    {selectedInvoice ? `Invoice ${invoiceNumberOf(selectedInvoice) ?? selectedInvoice.id}` : 'Your bill'}
+                                    {selectedInvoice ? `${documentLabel} ${invoiceNumberOf(selectedInvoice) ?? selectedInvoice.id}` : 'Your bill'}
                                 </DialogTitle>
                                 {selectedInvoice && (headerLabel
                                     ? <span className="ahr-bill-mark">{headerLabel}</span>
@@ -585,16 +626,18 @@ const PatientsHostInvoiceList = (props: PatientInvoiceListProps) => {
     const { patientState } = usePatientServiceContext();
     const { canView } = useCurrentBillingAccess();
     const [reloadNonce, setReloadNonce] = useState(0);
-    const practiceBills = usePatientBills(patientState?.id, canView, reloadNonce);
-    return <InvoiceListBody {...props} practiceBills={practiceBills} onInvoicePaid={() => setReloadNonce(nonce => nonce + 1)} />;
+    const [recoveryNonce, setRecoveryNonce] = useState(0);
+    const practiceBills = usePatientBills(patientState?.id, canView, reloadNonce, recoveryNonce);
+    return <InvoiceListBody {...props} practiceBills={practiceBills}
+        onInvoicePaid={() => setReloadNonce(nonce => nonce + 1)} onSocketRecovery={() => setRecoveryNonce(nonce => nonce + 1)} />;
 };
 
 const PatientInvoiceList = (props: PatientInvoiceListProps) => {
-    const { currentUser, actingAs } = useAuthServiceContext();
+    const { currentUser, actingAs, currentOrganization } = useAuthServiceContext();
     const { patientState } = usePatientServiceContext();
     // The open bill and its payment controls belong to the viewer who opened it.
     const viewerKey = props.patientPay
-        ? JSON.stringify([currentUser?.fhir?.id, actingAs?.relatedPersonId, actingAs?.scope, patientState?.id])
+        ? JSON.stringify([currentUser?.fhir?.id, actingAs?.relatedPersonId, actingAs?.scope, patientState?.id, currentOrganization?.id])
         : undefined;
     return props.patientPay && isOrglessPatientsHost()
         ? <PatientsHostInvoiceList key={viewerKey} {...props} />

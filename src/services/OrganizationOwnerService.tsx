@@ -10,6 +10,8 @@ import type { SaveTransport } from '../utils/saveOperation';
 
 const API_URL = environment.apiUrl;
 
+export const PRACTICE_OWNER_UPDATED_EVENT = 'akashic:practice-owner-updated';
+
 export interface OwnerAttestation {
     version: string;
     text: string;
@@ -106,6 +108,14 @@ export interface OwnerState {
 export const useOrganizationOwnerService = () => {
     const { get, post } = useHttpService();
 
+    const writeOwner = useCallback(async (organizationId: string, path: string, body: unknown, transport?: SaveTransport) => {
+        const owner = await post<OwnerState>(`${API_URL}/Organization/${organizationId}/${path}`, body, { ...transport });
+        if (owner?.status === 'accepted' && (!owner.transition || owner.transition.state === 'settled')) {
+            window.dispatchEvent(new CustomEvent(PRACTICE_OWNER_UPDATED_EVENT, { detail: organizationId }));
+        }
+        return owner;
+    }, [post]);
+
     const fetchOwner = useCallback(
         async (organizationId: string, transport?: SaveTransport): Promise<OwnerState> =>
             get<OwnerState>(`${API_URL}/Organization/${organizationId}/owner`, { ...transport }),
@@ -132,19 +142,19 @@ export const useOrganizationOwnerService = () => {
             transport?: SaveTransport,
             operation?: OwnerOperation,
         ): Promise<OwnerState> =>
-            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/nominate`, {
+            writeOwner(organizationId, 'owner/nominate', {
                 practitionerId,
                 ...(attestation ? { attestation } : {}),
                 ...(contractorAttestation ? { contractorAttestation } : {}),
                 ...(operation ? { operation } : {}),
-            }, { ...transport }),
-        [post],
+            }, transport),
+        [writeOwner],
     );
 
     const acceptOwner = useCallback(
         async (organizationId: string, attestation: { statementVersion: string; attestedByName?: string }, transport?: SaveTransport, operation?: OwnerOperation): Promise<OwnerState> =>
-            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/accept`, { attestation, ...(operation ? { operation } : {}) }, { ...transport }),
-        [post],
+            writeOwner(organizationId, 'owner/accept', { attestation, ...(operation ? { operation } : {}) }, transport),
+        [writeOwner],
     );
 
     /**
@@ -168,8 +178,8 @@ export const useOrganizationOwnerService = () => {
 
     const acceptOwnerTransfer = useCallback(
         async (organizationId: string, attestation: { statementVersion: string; attestedByName?: string }, transport?: SaveTransport, operation?: OwnerOperation): Promise<OwnerState> =>
-            post<OwnerState>(`${API_URL}/Organization/${organizationId}/owner/transfer/accept`, { attestation, ...(operation ? { operation } : {}) }, { ...transport }),
-        [post],
+            writeOwner(organizationId, 'owner/transfer/accept', { attestation, ...(operation ? { operation } : {}) }, transport),
+        [writeOwner],
     );
 
     /**
@@ -205,10 +215,10 @@ export const useOrganizationOwnerService = () => {
             transport?: SaveTransport,
             operation?: OwnerOperation,
         ): Promise<OwnerState> =>
-            post<OwnerState>(
-                `${API_URL}/Organization/${organizationId}/owner/claim/confirm`, { code, attestation, ...(operation ? { operation } : {}) }, { ...transport },
+            writeOwner(
+                organizationId, 'owner/claim/confirm', { code, attestation, ...(operation ? { operation } : {}) }, transport,
             ),
-        [post],
+        [writeOwner],
     );
 
     /**
@@ -224,12 +234,12 @@ export const useOrganizationOwnerService = () => {
             transport?: SaveTransport,
         ): Promise<OwnerState> => {
             const path = { accept: 'owner/accept', nominate: 'owner/nominate', 'transfer-accept': 'owner/transfer/accept', 'claim-confirm': 'owner/claim/confirm' }[route];
-            return post<OwnerState>(`${API_URL}/Organization/${organizationId}/${path}`, {
+            return writeOwner(organizationId, path, {
                 operation,
                 ...(route === 'nominate' ? { practitionerId: nomineePractitionerId } : {}),
-            }, { ...transport });
+            }, transport);
         },
-        [post],
+        [writeOwner],
     );
 
     return {

@@ -1,5 +1,10 @@
 import { isAsOfIncomplete } from '../utils/searchTruncation';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react';
+import type { ClinicalImpression } from 'fhir/r4';
+import { isArchived } from '../utils/archivedResource';
+import { isSearchTruncated } from '../utils/fetchAllPagesAsBundle';
+import { referenceTarget } from '../utils/referenceTarget';
+import { onViewerChange, viewerEpoch } from '../utils/writeThroughHold';
 import { usePatientServiceContext, useClinicalImpressionServiceContext } from '../services';
 
 import { describeFetchFailure, isRefusedRead } from '../utils/fetchFailureMessage';
@@ -109,5 +114,57 @@ export const useFhirClinicalImpressions = (options: UseFhirClinicalImpressionsOp
         incomplete: isAsOfIncomplete(guard.bundle(clinicalImpressionsBundle, null)),
         clinicalImpressionsBundle: guard.bundle(clinicalImpressionsBundle, null),
         clinicalImpressionsList: guard.list(clinicalImpressionsList)
+    };
+};
+
+type VisitRead = {
+    patientId: string;
+    visitId: string;
+    viewer: number;
+    notes?: ClinicalImpression[];
+    error?: string;
+    incomplete?: boolean;
+};
+
+/** A fresh read for the note linked to the visit the patient opens. */
+export const useVisitClinicalImpressions = (visitId: string | undefined) => {
+    const { patientState } = usePatientServiceContext();
+    const { fetchClinicalImpressions } = useClinicalImpressionServiceContext();
+    const fetchCurrent = useRef(fetchClinicalImpressions);
+    fetchCurrent.current = fetchClinicalImpressions;
+    const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+    const patientId = patientState?.id;
+    const [read, setRead] = useState<VisitRead>();
+
+    useEffect(() => {
+        setRead(undefined);
+        if (!patientId || !visitId) return;
+
+        const controller = new AbortController();
+        const belongsToView = () => !controller.signal.aborted && viewerEpoch() === viewer;
+        void fetchCurrent.current({ resourceType: 'Patient', id: patientId }, { cache: 'no-store', signal: controller.signal }, visitId).then(
+            (bundle) => {
+                if (!belongsToView()) return;
+                const notes = (bundle.entry ?? []).flatMap(({ resource }) => resource
+                    && referenceTarget(resource.subject?.reference, 'Patient')?.id === patientId
+                    && referenceTarget(resource.encounter?.reference, 'Encounter')?.id === visitId
+                    && !isArchived(resource) ? [resource] : []);
+                setRead({ patientId, visitId, viewer, notes, incomplete: isAsOfIncomplete(bundle) || isSearchTruncated(bundle) });
+            },
+            (error) => {
+                if (belongsToView()) {
+                    setRead({ patientId, visitId, viewer, error: describeFetchFailure(error, 'Could not load the notes for this visit') });
+                }
+            },
+        );
+        return () => controller.abort();
+    }, [patientId, visitId, viewer]);
+
+    const current = read && read.patientId === patientId && read.visitId === visitId && read.viewer === viewer ? read : undefined;
+    return {
+        clinicalImpressionsList: current?.notes,
+        loading: Boolean(visitId) && !current,
+        error: current?.error,
+        incomplete: current?.incomplete ?? false,
     };
 };

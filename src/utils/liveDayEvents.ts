@@ -59,6 +59,13 @@ export const keepsKnownBooking = (known: DayBooking, proposed: Appointment, remo
     return version !== 1 && !removed && (known.removed || (ended(known.item) && !ended(proposed)));
 };
 
+/** Apply a live visit to a displayed list only if it can supersede the copy already shown. */
+export const applyAppointmentEvent = (current: Appointment[], appointment: Appointment, removed = false): Appointment[] => {
+    const known = current.find((item) => item.id === appointment.id);
+    if (known && keepsKnownBooking({ item: known, removed: false }, appointment, removed)) return current;
+    return applyById(current, appointment, !removed);
+};
+
 /** Reconcile a completed read with newer revisions and writes seen while it was pending. */
 export const withLaterWrites = (
     read: readonly Appointment[],

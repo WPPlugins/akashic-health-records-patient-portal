@@ -1,3 +1,4 @@
+import { minimumSearchHint } from '../../../utils/searchQuery';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Patient } from 'fhir/r4';
 import { ArrowLeft, Loader2, TriangleAlert } from 'lucide-react';
@@ -57,6 +58,7 @@ const patientDetail = (patient: Patient): string =>
         .join(' · ');
 
 const SEARCH_PAUSE_MS = 350;
+const MIN_PATIENT_SEARCH_LENGTH = 2;
 
 const AttachSubmissionToPatient = ({ submission, onBack, facts, onBusyChange, onAttached }: AttachSubmissionToPatientProps) => {
     const { attachSubmissionToPatient } = useFormSubmissionsService();
@@ -81,7 +83,7 @@ const AttachSubmissionToPatient = ({ submission, onBack, facts, onBusyChange, on
         const trimmed = searchTerm.trim();
         const seq = ++searchSeq.current;
 
-        if (trimmed.length < 2) {
+        if (trimmed.length < MIN_PATIENT_SEARCH_LENGTH) {
             setResults(null);
             setSearching(false);
             return;
@@ -176,6 +178,9 @@ const AttachSubmissionToPatient = ({ submission, onBack, facts, onBusyChange, on
                     />
                 </div>
 
+                {!attaching && term && term.trim().length < MIN_PATIENT_SEARCH_LENGTH && (
+                    <p className="ahr-form-submissions__note" role="status">{minimumSearchHint(MIN_PATIENT_SEARCH_LENGTH)}</p>
+                )}
                 {searchError && (
                     <div className="ak-notice ak-notice--error ahr-form-submissions__alert" role="alert">
                         <TriangleAlert className="ahr-form-submissions__alert-icon" aria-hidden="true" />

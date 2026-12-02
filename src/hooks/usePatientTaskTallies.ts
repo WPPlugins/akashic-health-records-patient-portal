@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Appointment, Task } from 'fhir/r4';
+import { useEffect, useMemo, useState } from 'react';
+import type { Appointment, Patient, Task } from 'fhir/r4';
 import { usePatientServiceContext } from '../services/PatientService';
 import { useTaskServiceContext } from '../services/TaskService';
 import { useFhirServiceContext } from '../services/FhirService';
@@ -14,10 +14,8 @@ import type { PatientTaskCount } from '../utils/patientTaskCount';
  * practitioner needs to know what tasks were not completed that were needed for this appointment as well
  * as any other tasks the patient has still not completed."*
  *
- * **THE COST, STATED RATHER THAN DISCOVERED.** `fetchTasks` takes a Patient RESOURCE, and a clinician's
- * queue holds patient IDs - so this is **two reads per distinct patient**, once per queue change. The
- * front desk pays the same price already and gets the tally for free out of it; this hook exists because
- * the clinician board had no equivalent read at all.
+ * Read the named patient before asking for their tasks. Today can share that fresh patient read
+ * with its other uses of the same record.
  * **The receptionist board deliberately does NOT use this yet** - `useReceptionistAppointmentSupport`
  * already fetches exactly these tasks to fill its per-appointment buckets, so routing it through here
  * would DOUBLE its requests to obtain numbers it is already holding. Consolidating the two is worth
@@ -38,13 +36,14 @@ export interface TaskTallySubject {
  */
 export const usePatientTaskTallies = (
   subjects: readonly TaskTallySubject[],
+  readPatient?: (id: string) => Promise<Patient>,
+  enabled = true,
 ): Record<string, PatientTaskCount> => {
   const { fetchPatient } = usePatientServiceContext();
   const { fetchTasks } = useTaskServiceContext();
   const { unpackBundle } = useFhirServiceContext();
 
   const [tasksByPatientId, setTasksByPatientId] = useState<Record<string, Task[] | 'unavailable'>>({});
-  const runToken = useRef(0);
 
   // Keyed on the IDS. The queue is rebuilt on every poll, so depending on the array identity would
   // re-fire two reads per patient every minute for an unchanged list.
@@ -53,37 +52,34 @@ export const usePatientTaskTallies = (
     [subjects],
   );
 
-  const load = useCallback(async (ids: string[], token: number) => {
-    const entries = await Promise.all(
-      ids.map(async (patientId): Promise<[string, Task[] | 'unavailable']> => {
-        try {
-          const patient = await fetchPatient(patientId, false, undefined, true);
-          const tasks = unpackBundle(await fetchTasks(patient)) as Task[];
-          return [patientId, tasks.filter((task) => DISPLAY_APPOINTMENT_TASK_STATUSES.has(task.status))];
-        } catch {
-          // Failure-isolated AND reported. One refused read must not blank the board, and it must not
-          // silently become "this patient owes nothing" either - the vocabulary renders 'unavailable' as
-          // "task status unavailable", which is the honest sentence.
-          return [patientId, 'unavailable'];
-        }
-      }),
-    );
-    if (token !== runToken.current) return;
-    setTasksByPatientId(Object.fromEntries(entries));
-  }, [fetchPatient, fetchTasks, unpackBundle]);
-
   useEffect(() => {
+    if (!enabled) return;
     const ids = patientKey ? patientKey.split(',') : [];
     if (ids.length === 0) {
-      runToken.current += 1;
       setTasksByPatientId({});
       return;
     }
-    void load(ids, ++runToken.current);
-  }, [patientKey, load]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const admit = () => signal.throwIfAborted();
+    void Promise.all(ids.map(async (patientId): Promise<[string, Task[] | 'unavailable']> => {
+      try {
+        const patient = await (readPatient ? readPatient(patientId) : fetchPatient(patientId, false, undefined, true));
+        admit();
+        const tasks = unpackBundle(await fetchTasks(patient, { signal, admit })) as Task[];
+        return [patientId, tasks.filter((task) => DISPLAY_APPOINTMENT_TASK_STATUSES.has(task.status))];
+      } catch {
+        return [patientId, 'unavailable'];
+      }
+    })).then((entries) => {
+      if (!signal.aborted) setTasksByPatientId(Object.fromEntries(entries));
+    });
+    return () => controller.abort();
+  }, [enabled, patientKey, readPatient, fetchPatient, fetchTasks, unpackBundle]);
 
   return useMemo(() => {
     const out: Record<string, PatientTaskCount> = {};
+    if (!enabled) return out;
 
     for (const subject of subjects) {
       const tasks = tasksByPatientId[subject.patientId];
@@ -110,5 +106,5 @@ export const usePatientTaskTallies = (
     }
 
     return out;
-  }, [subjects, tasksByPatientId]);
+  }, [enabled, subjects, tasksByPatientId]);
 };

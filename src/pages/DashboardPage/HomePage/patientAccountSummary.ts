@@ -197,7 +197,7 @@ export const buildPatientAccountSummary = (
     {
       id: "invoices",
       count: invoices?.total,
-      label: input.invoiceStatus === "not-shared" ? "Bills & payments" : labelFor(invoices, "unpaid invoice", "unpaid invoices"),
+      label: input.invoiceStatus === "not-shared" ? "Bills & payments" : labelFor(invoices, "unpaid bill", "unpaid bills"),
       status: input.invoiceStatus,
       // Age is the practice's question; the AMOUNT is the patient's.
       // And a total is never shown against an unknown count - "$245.00" beside a blank is the same

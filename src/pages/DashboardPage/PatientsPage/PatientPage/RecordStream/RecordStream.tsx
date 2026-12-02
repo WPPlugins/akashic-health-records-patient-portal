@@ -81,7 +81,7 @@ const todayKeyOf = (): string => {
 };
 
 export const RecordStream = () => {
-    const { events, showPractice, loading, error, partialError, measurementCount, failedParts, incompleteParts } = usePatientRecordStream();
+
     const [searchParams, setSearchParams] = useSearchParams();
 
     // Back from a page History opened returns its filters and search, which this entry kept when the page opened.
@@ -90,6 +90,8 @@ export const RecordStream = () => {
     // Page 1 is the headings. The dated list shows only "everything about one condition", so clearing
     // that condition returns to the headings.
     const lens: Lens = ownFilters.about ? "history" : "now";
+    const { events, showPractice, loading, error, partialError, measurementCount, failedParts, incompleteParts } =
+        usePatientRecordStream(undefined, { includeAppointmentVisits: lens === "now" });
     // Under a record shell, Where IS the shell's practice: one choice, never two that can disagree. Every Where the
     // sheet offers goes to the shell, a practice from the record that is no longer one of the patient's included.
     const { governed, practice, choose } = useRecordPractice();

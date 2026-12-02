@@ -50,7 +50,7 @@ export type CallEvent =
     | { type: 'JOINED'; room?: RoomPublicationState }
     | { type: 'LEAVING' }
     | { type: 'ENDED' }
-    /** Somebody ELSE ended the meeting this user is in, learned from the server push. Distinct
+    /** Somebody ELSE ended the meeting this user is in, confirmed by the server or the meeting service. Distinct
      *  from `ENDED`, which is this user ending their own call and needs no explanation because
      *  they just gave it. Walked 2026-09-14 from both chairs: the clinician pressed Finish and
      *  the patient's window simply vanished, leaving two readings that demand opposite
@@ -74,8 +74,7 @@ export const REMOVED_FROM_VISIT_NOTICE = 'You were removed from this visit and c
  * visit was ENDED rather than DROPPED - because a dropped call is rejoinable for ten minutes and
  * an ended one is not, and waiting for the wrong one costs the patient their afternoon. Neutral
  * about who ended it: in a case conference the person on this end may be a second clinician. */
-export const VISIT_ENDED_NOTICE = 'This visit has ended, so there is nothing to rejoin - the call '
-    + 'was ended rather than dropped. Contact the practice if you still need to be seen.';
+export const VISIT_ENDED_NOTICE = 'Your video visit has ended. Contact the practice if you still need to be seen.';
 
 /** The same two notices for a case conference, where the reader is a clinician rather than a patient:
  * there is no visit and nobody to be seen. */

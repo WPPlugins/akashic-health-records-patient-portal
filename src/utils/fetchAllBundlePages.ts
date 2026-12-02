@@ -32,6 +32,7 @@ export interface AllPagesResult<T> {
 /**
  * @param fetchPage called with the `page` token for each page after the first (undefined for the first).
  * @param maxPages a backstop, not a tuning knob. Tripping it means "move this aggregation server-side".
+ * @param stopAfter optional match that completes a search for one resource in page order.
  */
 // UNCONSTRAINED, WIDENED FROM `FhirResource` BY - and the reason is worth keeping, because
 // "add `extends FhirResource` back, it's a FHIR helper" is the obvious wrong edit.
@@ -44,6 +45,7 @@ export interface AllPagesResult<T> {
 export async function fetchAllBundlePages<T>(
     fetchPage: (pageParam?: string) => Promise<Bundle<T>>,
     maxPages = 50,
+    stopAfter?: (resource: T) => boolean,
 ): Promise<AllPagesResult<T>> {
     const resources: T[] = [];
     let pageParam: string | undefined;
@@ -52,7 +54,10 @@ export async function fetchAllBundlePages<T>(
         const bundle = await fetchPage(pageParam);
 
         for (const entry of bundle.entry ?? []) {
-            if (entry.resource) resources.push(entry.resource as T);
+            if (!entry.resource) continue;
+            const resource = entry.resource as T;
+            resources.push(resource);
+            if (stopAfter?.(resource)) return { resources, truncated: false };
         }
 
         const nextUrl = bundle.link?.find((l) => l.relation === 'next')?.url;

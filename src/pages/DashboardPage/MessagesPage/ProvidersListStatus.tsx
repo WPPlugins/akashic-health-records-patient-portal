@@ -9,11 +9,11 @@ interface Props {
   loading: boolean;
   searchTerm: string;
   onRetry: () => void;
-  /** The patient belongs to no practice, so there is no one to list. */
+  /** The patient belongs to no practice. */
   noPractice?: boolean;
 }
 
-export const NO_PRACTICE_WORDS = "You are not with a practice on Akashic yet, so there is no one to message here.";
+export const NO_PRACTICE_WORDS = "You haven't joined a practice on Akashic yet.";
 
 /** What an empty Providers list says: failed, still loading, no match, or truly none. */
 export const ProvidersListStatus = ({ failed, loading, searchTerm, onRetry, noPractice }: Props) => {

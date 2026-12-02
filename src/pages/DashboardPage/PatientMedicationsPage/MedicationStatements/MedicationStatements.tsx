@@ -23,6 +23,7 @@ import { describeProxyCannotAddToRecord, mayAddToRecordAsProxy, proxyStanding } 
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { medicationNameOf } from '../../../../utils/medicationName';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { RecordNameFilter, matchesRecordName } from '../../../../components/RecordNameFilter/RecordNameFilter';
 
 const MedicationStatements = ({
   isHomePage = false,
@@ -56,6 +57,7 @@ const MedicationStatements = ({
   const setSelectedMedicationStatement = (statement: MedicationStatement | null) =>
     setOpening(statement ? { statement, scope: displayScope, patientId: patientState?.id } : null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
+  const [nameQuery, setNameQuery] = useState("");
   // The record's practice context: its own medicines under a named practice; the empty state speaks for the whole record.
   const practiceView = useRecordPracticeView(medicationStatementsList, recordPracticeId);
   useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedMedicationStatement(null); });
@@ -149,6 +151,9 @@ const MedicationStatements = ({
   // Whose screen this is. Unlike prescriptions, a patient CAN add here - so the empty state's
   // controls were already honest and only the naming needed the audience split.
   const isPatientOrProxy = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
+  const listed = isPatientOrProxy && nameQuery.trim()
+    ? practiceView.shown.filter(statement => matchesRecordName(nameQuery, medicationNameOf(statement)))
+    : practiceView.shown;
 
   const renderContent = () => {
     return (
@@ -258,7 +263,13 @@ const MedicationStatements = ({
           medicationStatementsList.length !== 0 && (
             <div className="ak-card-list mt-3">
               <RecordPracticeNote view={practiceView} />
-              {practiceView.shown.map(
+              {isPatientOrProxy && practiceView.shown.length > 0 && (
+                <RecordNameFilter label="Filter medicines by name" value={nameQuery} onChange={setNameQuery} />
+              )}
+              {nameQuery.trim() && listed.length === 0 && practiceView.shown.length > 0 && (
+                <p className="text-sm text-secondary" role="status">No medicines match that name.</p>
+              )}
+              {listed.map(
                 (medicationStatement: MedicationStatement) => {
                   return (
                     <div

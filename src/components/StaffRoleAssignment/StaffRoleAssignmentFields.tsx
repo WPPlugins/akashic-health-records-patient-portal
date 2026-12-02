@@ -316,7 +316,7 @@ const StaffRoleAssignmentFields = ({
         <>
             <Heading level={6}>Organization roles</Heading>
             <Text variant="muted" size="small">
-                What does this person do here? Choose every role that fits.{' '}
+                Roles set what this person can do at your practice. Choose the roles that fit their job.{' '}
                 {workspacesIn === 'section'
                     ? 'A workspace you chose above may already have added one.'
                     : 'You choose their workspaces on the Workspaces tab.'}
@@ -365,7 +365,7 @@ const StaffRoleAssignmentFields = ({
                     <>
                         <SelectControl
                             label="Primary organization role"
-                            help="Used as the staff member's main role label."
+                            help="This role is shown as primary on the staff record."
                             options={primaryRoleOptions}
                             value={field.value ?? ''}
                             onChange={handlePrimaryRoleChange}
@@ -403,6 +403,10 @@ const StaffRoleAssignmentFields = ({
                 useShadcn
                 disabled={disabled}
             />
+
+            <Text variant="muted" size="small">
+                Choose any leadership responsibilities this person holds.
+            </Text>
 
             {hasResidentRole && (
                 <>

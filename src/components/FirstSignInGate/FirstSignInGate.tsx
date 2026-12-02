@@ -14,6 +14,7 @@ import { AgreementBlocks } from './AgreementBlocks.tsx';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog.tsx';
 import { DemoGateRoleSwitch } from '../../pages/Demo/DemoRoleSwitch';
 import { useActAs } from '../../hooks/useActAs.tsx';
+import { useRereadWhileSeen } from '../../hooks/useRereadWhileSeen';
 import { usePublishFirstSignInGateStatus } from './firstSignInGateStatus.tsx';
 import { onViewerChange, viewerEpoch } from '../../utils/writeThroughHold.ts';
 import { BirthDateSaveRetired, BirthDateSaveUnconfirmed } from '../../services/ownBirthDateOutcome.ts';
@@ -165,7 +166,10 @@ const LiveFirstSignInGate = () => {
                 console.error('Failed to load outstanding agreements; the gate stays closed:', err);
                 setUnreachable(true);
             } finally {
-                if (current()) setSubmitting(false);
+                if (current()) {
+                    agreementsRead.current = null;
+                    setSubmitting(false);
+                }
             }
         })();
 
@@ -183,6 +187,12 @@ const LiveFirstSignInGate = () => {
     const current = outstanding && outstanding.length > 0 ? outstanding[0] : undefined;
     const guardianAccepts = current?.acceptedByGuardian === true;
     const forChild = current?.forPatient;
+    const checkGuardianAnswer = () => {
+        if (!agreementsRead.current) setAttempt((n) => n + 1);
+    };
+    useRereadWhileSeen(guardianAccepts && !submitting && !unreachable && Boolean(currentUser), async () => {
+        checkGuardianAnswer();
+    });
     // A guardian answers a minor's privacy consent, and the minor still reads the notice.
     const isPrivacy = current?.kind === 'privacy-consent';
     const ageUnknown = current?.ageUnknown === true;
@@ -565,8 +575,8 @@ const LiveFirstSignInGate = () => {
                 {guardianAccepts && (
                     <p className="text-sm text-foreground" data-testid="guardian-accepts-terms">
                         {isPrivacy
-                            ? 'Because you are under 18, a parent or guardian answers this privacy consent for you. You can read it here. Ask them to sign in to their own account and answer it; you can continue once they have.'
-                            : 'Because you are under 18, a parent or guardian accepts these terms for you. Ask them to sign in to their own account and accept them; you can continue once they have.'}
+                            ? 'Because you are under 18, a parent or guardian answers this privacy notice for you. Ask them to sign in, open Family & caregivers, and switch into your account. Once they answer, choose Check again.'
+                            : 'Because you are under 18, a parent or guardian accepts these terms for you. Ask them to sign in, open Family & caregivers, and switch into your account. Once they accept, choose Check again.'}
                     </p>
                 )}
                 {ageUnknown && ownBirthDateMissing && (
@@ -673,6 +683,11 @@ const LiveFirstSignInGate = () => {
                             disabled={submitting}
                         >
                             Leave sandbox
+                        </button>
+                    )}
+                    {guardianAccepts && (
+                        <button type="button" className="btn btn-blue" onClick={checkGuardianAnswer} disabled={submitting}>
+                            Check again
                         </button>
                     )}
                     {copy && forChild ? (

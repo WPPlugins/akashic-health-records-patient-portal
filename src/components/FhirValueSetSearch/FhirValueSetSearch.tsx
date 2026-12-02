@@ -1,3 +1,4 @@
+import { minimumSearchHint, MIN_SNOMED_SEARCH_CHARS } from '../../utils/searchQuery';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { FormTokenField } from "../ui/form-token-field";
 import { ProgressBar } from "../ui/progress-bar";
@@ -11,6 +12,8 @@ import { Controller, useFormContext } from 'react-hook-form';
 import { IValueSet, useValueSetServiceContext } from '../../services';
 import { debounce } from 'lodash';
 import { getNestedError } from '../../utils/formUtils.ts';
+
+const DEFAULT_MIN_SEARCH_LENGTH = 2;
 
 interface ValueSetSearchProps {
     label: string;
@@ -56,7 +59,14 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
  * whether the value set was empty, unreachable, or simply not the one that holds those codes.
  */
     const [lookupFailed, setLookupFailed] = useState(false);
-    const { fetchValueSetInternalWithStatus } = useValueSetServiceContext();
+    const { fetchValueSetInternalWithStatus, valueSetUrls } = useValueSetServiceContext();
+    const baseUrl = valueSetUrl?.split('|')[0];
+    // These expansions use SNOMED term matching, which rejects two-letter filters.
+    const minSearchLength = baseUrl && [
+        valueSetUrls.conditionCode,
+        valueSetUrls.bodySite,
+        valueSetUrls.usCoreAllergyIntoleranceCode,
+    ].includes(baseUrl) ? MIN_SNOMED_SEARCH_CHARS : DEFAULT_MIN_SEARCH_LENGTH;
 
     const latestRequestRef = useRef(0);
 
@@ -64,7 +74,7 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
         async (term: string) => {
             const trimmed = term.trim();
 
-            if (trimmed.length < 2) {
+            if (trimmed.length < minSearchLength) {
                 latestRequestRef.current += 1;
                 setOptions([]);
                 setLoading(false);
@@ -101,7 +111,7 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
                 }
             }
         },
-        [fetchValueSetInternalWithStatus, valueSetUrl]
+        [fetchValueSetInternalWithStatus, minSearchLength, valueSetUrl]
     );
 
     const debouncedSearch = useMemo(
@@ -120,7 +130,7 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
         setOptions([]);
         setLookupFailed(false);
 
-        if (term.trim().length < 2) {
+        if (term.trim().length < minSearchLength) {
             setLoading(false);
             return;
         }
@@ -276,6 +286,11 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
                                 />
                             </div>
 
+                            {!disabled && searchTerm && searchTerm.trim().length < minSearchLength && (
+                                <Text variant="muted" size="12px" role="status">
+                                    {minimumSearchHint(minSearchLength, minSearchLength === MIN_SNOMED_SEARCH_CHARS ? 'letters' : 'characters')}
+                                </Text>
+                            )}
                             {loading && <ProgressBar className="wp-progress-bar" />}
 
                             {/* A SEARCH THAT FOUND NOTHING NOW SAYS WHICH KIND OF NOTHING.
@@ -283,7 +298,7 @@ const FhirValueSetSearch: React.FC<ValueSetSearchProps> = ({
                                 against a list that will never answer. `aria-live` because the field
                                 keeps focus while this appears underneath it - the reader is looking at
                                 what they typed, not below it. */}
-                            {!loading && searchTerm.trim().length >= 2 && options.length === 0 && (
+                            {!loading && searchTerm.trim().length >= minSearchLength && options.length === 0 && (
                                 <Text variant="muted" size="12px" aria-live="polite">
                                     {lookupFailed
                                         ? 'Could not load this list. Changing your search will not help. Contact support if this continues.'

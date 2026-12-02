@@ -9,7 +9,7 @@ import {
 import { Card, CardContent, CardDescription, CardTitle } from "../ui/card";
 import { Button } from "../ui/button";
 import { Link } from "react-router-dom";
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Skeleton } from "../ui/skeleton";
 import {
   Dialog,
@@ -20,16 +20,13 @@ import {
 } from "../ui/dialog";
 const PatientBookAppointment = deferredView(() => import("../../pages/DashboardPage/PatientsPage/PatientPage/PatientBookAppointment/PatientBookAppointment.tsx"));
 import {
-  useFhirAppointmentBroadcast,
   useFhirAppointments,
   useFhirPractitioners,
   useFhirTasks,
 } from "../../hooks";
+import { useAppointmentListBroadcast } from "../../hooks/useAppointmentListBroadcast";
 import { Appointment, Practitioner } from "fhir/r4";
-import {
-  useAppointmentServiceContext,
-  useAuthServiceContext,
-} from "../../services";
+import { useAuthServiceContext } from "../../services";
 import { getFhirPhotoUrl } from "../../utils/fhirPhoto.ts";
 import { formatFhirHumanName } from "../../utils/fhirHumanName.tsx";
 import { categorizePatientAppointments, isAppointmentHappeningNow } from "../../utils/patientAppointmentCategorization.ts";
@@ -65,7 +62,7 @@ const AppointmentCard = () => {
   const { loading, error, appointmentsList } = useFhirAppointments();
   const { practitionersList } = useFhirPractitioners();
   const { tasksList } = useFhirTasks();
-  const { setAppointmentsList } = useAppointmentServiceContext();
+  useAppointmentListBroadcast();
   const [showBookingModal, setShowBookingModal] = useState(false);
   // R6 / - the appointment a patient clicked, opened HERE rather than navigated to.
   const [openedAppointment, setOpenedAppointment] = useState<Appointment | undefined>();
@@ -97,44 +94,6 @@ const AppointmentCard = () => {
 
     return practitionerMap;
   }, [practitionersList]);
-
-  const upsertAppointment = useCallback(
-    (appointment: Appointment) => {
-      setAppointmentsList((currentAppointments) => {
-        const appointmentExists = currentAppointments.some(
-          (currentAppointment) => currentAppointment.id === appointment.id,
-        );
-
-        if (!appointmentExists) {
-          return [...currentAppointments, appointment];
-        }
-
-        return currentAppointments.map((currentAppointment) =>
-          currentAppointment.id === appointment.id
-            ? appointment
-            : currentAppointment,
-        );
-      });
-    },
-    [setAppointmentsList],
-  );
-
-  const removeAppointment = useCallback(
-    (appointment: Appointment) => {
-      setAppointmentsList((currentAppointments) =>
-        currentAppointments.filter(
-          (currentAppointment) => currentAppointment.id !== appointment.id,
-        ),
-      );
-    },
-    [setAppointmentsList],
-  );
-
-  useFhirAppointmentBroadcast({
-    onCreate: upsertAppointment,
-    onUpdate: upsertAppointment,
-    onDelete: removeAppointment,
-  });
 
   const categorizedAppointments = useMemo(
     () => categorizePatientAppointments(appointmentsList),

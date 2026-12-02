@@ -214,6 +214,27 @@ export const fieldName = (item: ExtendedQuestionnaireItem): string => {
     return item.prefix ? `${item.prefix} ${text}` : text;
 };
 
+// The FHIR writer omits invalid values. Structural edits still need the text the author typed.
+export function restorePublicUrlInputs(
+    source: ExtendedQuestionnaireItem[] | undefined,
+    rebuilt: ExtendedQuestionnaireItem[] | undefined,
+): void {
+    const visitItems = (items: ExtendedQuestionnaireItem[] | undefined, visit: (item: ExtendedQuestionnaireItem) => void) => {
+        for (const item of items ?? []) {
+            visit(item);
+            visitItems(item.item, visit);
+        }
+    };
+    const inputs = new Map<string, string>();
+    visitItems(source, item => {
+        if (typeof item.urlParameter === 'string') inputs.set(item.linkId, item.urlParameter);
+    });
+    visitItems(rebuilt, item => {
+        const input = inputs.get(item.linkId);
+        if (input !== undefined) item.urlParameter = input;
+    });
+}
+
 const isHelpItem = (item: ExtendedQuestionnaireItem): boolean => item.linkId.endsWith('_help');
 
 // Every field in form order, groups before their contents, for Jump to field.

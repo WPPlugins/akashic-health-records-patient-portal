@@ -1,4 +1,4 @@
-import type { Schedule } from 'fhir/r4';
+import type { Period, Schedule } from 'fhir/r4';
 import { resolveBookability, type BookabilityContext } from './resolveBookability';
 import type { BookabilityBlocker, BookabilityWidener } from './bookabilityReasons';
 
@@ -40,10 +40,12 @@ export interface ScopeInput {
   /** Only used to word the "all N services" widening. Optional: absent simply reads as 0 rather than failing. */
   orgCatalogSize?: number;
   hasOnlineStart?: (schedule: Schedule, serviceId: string | undefined) => boolean;
+  closedScheduleDetails?: (schedule: Schedule) => { periodLabel: string; hours: string };
 }
 
 export interface ScopeResult {
   combinations: Combination[];
+  bookingDisabledBlocks: { id: string | undefined; period: Period | undefined; periodLabel?: string; locationNames: string[]; hours?: string }[];
   bookableCount: number;
   totalCount: number;
   orgCatalogSize: number;
@@ -70,6 +72,7 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
   // Keyed by the triple so the same combination reachable through two blocks appears once - a patient only
   // needs ONE working path, so a bookable row must win over an unbookable duplicate.
   const byTriple = new Map<string, Combination>();
+  const bookingDisabledBlocks: ScopeResult['bookingDisabledBlocks'] = [];
 
   for (const schedule of schedules) {
     const practitionerId = ctx.accessors.practitionerId(schedule);
@@ -81,6 +84,22 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
     // so a block that is deliberately site-agnostic is still visible.
     const locationIds = ctx.accessors.locationIds(schedule);
     const locations: (string | undefined)[] = locationIds.length ? locationIds : [undefined];
+
+    if (scope.kind === 'practitioner' && ctx.accessors.bookingFlags(schedule).allowBooking === false) {
+      const details = input.closedScheduleDetails?.(schedule);
+      bookingDisabledBlocks.push({
+        id: schedule.id,
+        period: schedule.planningHorizon,
+        periodLabel: details?.periodLabel,
+        hours: details?.hours,
+        locationNames: locationIds.length
+          ? locationIds.map((id) => {
+            const name = input.locationNameById.get(id);
+            return name && name !== id ? name : 'Location unavailable';
+          })
+          : ['All locations'],
+      });
+    }
 
     // A block offering nothing still deserves a row - it is exactly the case someone needs to see.
     const services = ctx.accessors.selfBookableServices(schedule);
@@ -173,6 +192,7 @@ export function resolveScope(scope: BookabilityScope, input: ScopeInput): ScopeR
   const combinations = Array.from(byTriple.values());
   return {
     combinations,
+    bookingDisabledBlocks,
     bookableCount: combinations.filter((c) => c.bookable).length,
     totalCount: combinations.length,
     orgCatalogSize: input.orgCatalogSize ?? 0,

@@ -542,14 +542,23 @@
   padding: 0;
 }
 
+/* Touch browsers can keep a card hovered after a tap. Only the headings and rows inside it act. */
+#akashic-health-records-patient-portal-root .ahr-rs-head.ak-card:hover,
+#akashic-health-records-patient-portal-root .ahr-rs-head .ahr-rs-none.ak-card:hover {
+  background: var(--surface);
+}
+
 #akashic-health-records-patient-portal-root .ahr-rs-head-sum {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 44px;
   padding: 12px 16px;
-  cursor: pointer;
   font-weight: var(--ak-heading-weight);
+}
+
+#akashic-health-records-patient-portal-root summary.ahr-rs-head-sum {
+  cursor: pointer;
 }
 
 #akashic-health-records-patient-portal-root .ahr-rs-head-label {

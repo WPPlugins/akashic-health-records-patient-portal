@@ -17,6 +17,7 @@ type Mode = 'public' | 'private' | 'care-plan';
 interface Props {
   patient?: Patient;
   encounter?: Encounter;
+  onVitalsSaved?: () => void;
   /**
  * E6 - pop the note into a floating window.
  *
@@ -40,7 +41,7 @@ export const EncounterDocumentation: React.FC<Props> = props => {
   }} />;
 };
 
-const DocumentationBody: React.FC<Props & { lead: VisitNoteLead }> = ({ patient, encounter, onPopOut, lead }) => {
+const DocumentationBody: React.FC<Props & { lead: VisitNoteLead }> = ({ patient, encounter, onPopOut, onVitalsSaved, lead }) => {
   const auth = useOptionalAuthServiceContext();
   const owner = JSON.stringify([viewerEpoch(), auth?.currentUser?.cognito?.sub, auth?.currentUser?.fhir?.id,
     auth?.currentOrganization?.id, patient?.id, encounter?.id]);
@@ -178,7 +179,7 @@ const DocumentationBody: React.FC<Props & { lead: VisitNoteLead }> = ({ patient,
         {isCarePlan || isPublic ? (
           <VisitNoteWriteAccessProvider value={access}>
             <fieldset key={owner} disabled={!access.allowed} aria-disabled={!access.allowed} className="m-0 min-w-0 border-0 p-0">
-              {isCarePlan ? <EncounterCarePlanPanel patient={patient} /> : <ClinicalNoteEditor patient={patient} encounter={encounter} />}
+              {isCarePlan ? <EncounterCarePlanPanel patient={patient} /> : <ClinicalNoteEditor patient={patient} encounter={encounter} onVitalsSaved={onVitalsSaved} />}
             </fieldset>
           </VisitNoteWriteAccessProvider>
         ) : (patient?.id ? <PatientNotes patientId={patient.id} /> : <p className="ak-field-help">No patient.</p>)}

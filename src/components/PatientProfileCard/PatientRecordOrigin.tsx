@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { Bundle, Provenance } from 'fhir/r4';
 import { useHttpService } from '../../services';
 import { provenanceApiBase } from '../../utils/provenanceApiBase';
-import { readPatientCreationOrigin, describePatientOrigin } from '../../utils/patientCreationOrigin';
+import { readPatientCreationOrigin, describePatientOrigin, hasCreationMethod } from '../../utils/patientCreationOrigin';
 import {
     findSelfRecordOrigin,
     describeSelfRecordOrigin,
@@ -11,7 +11,7 @@ import {
 } from '../../utils/recordOrigin/selfRecordOrigin';
 import { parseMyHistoryResponse } from '../../utils/history/parseMyHistoryResponse';
 import { environment } from '../../environments/environment';
-import { fetchAllPagesAsBundle } from '../../utils/fetchAllPagesAsBundle';
+import { fetchAllBundlePages } from '../../utils/fetchAllBundlePages';
 import { searchPageSize } from '../../utils/pageSizeOverride';
 
 // done-when ④ - the patient record shows how it came to exist, in plain words.
@@ -126,26 +126,19 @@ const PatientRecordOrigin: React.FC<Props> = ({
 
         let cancelled = false;
 
-        // - THIS ONE WAS NOT MERELY SHORT, IT WAS LOOKING IN THE WRONG PLACE.
-        // A patient accrues one Provenance per write, so an established chart has hundreds. This asked
-        // for 50 and then searched them for the record's CREATION - which is the OLDEST one. Nothing
-        // orders the result (`_sort` is not sent, so the order is the datastore's business), meaning the
-        // creation entry was in the answer only by luck, and its absence renders as a confident
-        // "created before we started recording" rather than as a failure see the catch below, which
-        // was written to avoid exactly that claim.
-        fetchAllPagesAsBundle<Provenance>((pageParam) => {
+        // Follow the search until the first CREATE with a recorded method. Later pages cannot change
+        // that selection. An older, untyped CREATE still requires checking the remaining pages.
+        fetchAllBundlePages<Provenance>((pageParam) => {
             const params = new URLSearchParams();
             params.set('target', `Patient/${patientId}`);
             params.set('_count', searchPageSize('50'));
             if (pageParam) params.set('page', pageParam);
 
             return get<Bundle<Provenance>>(`${provenanceApiBase()}/Provenance?${params.toString()}`);
-        })
-            .then((bundle) => {
+        }, undefined, hasCreationMethod)
+            .then(({ resources }) => {
                 if (cancelled) return;
-                const provenances = (bundle?.entry ?? [])
-                    .map((entry) => entry.resource as Provenance)
-                    .filter((resource) => resource?.resourceType === 'Provenance');
+                const provenances = resources.filter((resource) => resource.resourceType === 'Provenance');
                 setText(describePatientOrigin(readPatientCreationOrigin(provenances)));
             })
             // ⛔ SILENT ON FAILURE. This is provenance, not a gate: a failed read must not put "created

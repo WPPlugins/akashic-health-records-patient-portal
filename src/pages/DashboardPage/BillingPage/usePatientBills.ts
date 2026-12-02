@@ -30,7 +30,7 @@ export type PatientBills = {
     /** Read again only what is unfinished: every practice when none were found, else the failed ones. */
     retry: () => void;
     /** Keep a verified practice-bound detail edition ahead of lagging searches. */
-    acceptRead: (invoice: Invoice, practiceId: string) => void;
+    acceptRead: (invoice: Invoice, practiceId: string, newlyIssued?: boolean) => void;
 };
 
 const practicesOf = (organizations: Organization[]): Practice[] => organizations
@@ -45,17 +45,19 @@ const EMPTY: Omit<PatientBills, 'retry' | 'acceptRead'> = { loading: true, bills
  * A practice that fails is named and its siblings still show; nothing partial is ever presented as complete. The
  * newest read owns the result: another viewer, another subject or a newer read retires the older one.
  */
-export const usePatientBills = (patientId: string | undefined, enabled: boolean, reloadKey: number): PatientBills => {
+export const usePatientBills = (patientId: string | undefined, enabled: boolean, reloadKey: number, recoveryKey = 0): PatientBills => {
     const { fetchBillingPractices } = useOrganizationServiceContext();
     const { fetchPatientInvoicesAtPractice } = useInvoiceServiceContext();
     const [state, setState] = useState<Omit<PatientBills, 'retry' | 'acceptRead'>>(EMPTY);
     const generation = useRef(0);
+    const readRecovery = useRef(recoveryKey);
     // Every request this hook has out, so a replacement or unmount cancels them all at once.
     const inFlight = useRef(new Set<AbortController>());
     const [retryKey, setRetryKey] = useState(0);
     // A new viewer, even one reading the same patient id, starts a new read rather than leaving the old one retired.
     const [viewer, setViewer] = useState(0);
-    const readScope = useMemo(() => ({ patientId, enabled, epoch: viewerEpoch(), editions: new Map<string, Invoice>() }), [patientId, enabled, viewer]);
+    const readScope = useMemo(() => ({ patientId, enabled, epoch: viewerEpoch(), editions: new Map<string, Invoice>(),
+        issued: new Map<string, PatientBill>() }), [patientId, enabled, viewer]);
     const [publishedScope, setPublishedScope] = useState<typeof readScope>();
     const onlyFailed = useRef<{ scope: typeof readScope; practices: Practice[] }>();
     const currentScope = useRef(readScope);
@@ -70,15 +72,21 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
         if (compareVersions(bill.invoice, held) === 1) readScope.editions.set(key, bill.invoice);
         return bill;
     });
-    const acceptRead = (invoice: Invoice, practiceId: string) => {
+    const acceptRead = (invoice: Invoice, practiceId: string, newlyIssued = false) => {
         if (!ownsRead() || !invoice.id || invoice.subject?.reference !== `Patient/${patientId}`) return;
         const owner = owningPracticeOf(invoice);
-        if (owner && owner !== practiceId) return;
+        if ((newlyIssued && !owner) || (owner && owner !== practiceId)) return;
         const key = keyOf(practiceId, invoice.id);
         const held = readScope.editions.get(key);
         if (held && compareVersions(invoice, held) === -1) return;
         readScope.editions.set(key, invoice);
-        setState((current) => ownsRead() ? { ...current, bills: reconcile(current.bills) } : current);
+        if (newlyIssued) readScope.issued.set(key, { invoice, practiceId });
+        setState((current) => {
+            if (!ownsRead()) return current;
+            const present = current.bills.some((bill) => keyOf(bill.practiceId, bill.invoice.id as string) === key);
+            const bills = newlyIssued && !present ? [...current.bills, { invoice, practiceId }] : current.bills;
+            return { ...current, bills: reconcile(bills) };
+        });
     };
 
     // Another person signed in, or another subject switched to: nothing read for the last one survives.
@@ -102,12 +110,14 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
         }
         const retrying = onlyFailed.current?.scope === readScope ? onlyFailed.current.practices : undefined;
         onlyFailed.current = undefined;
+        const recovering = readRecovery.current !== recoveryKey;
+        readRecovery.current = recoveryKey;
         setPublishedScope(readScope);
 
         const run = async () => {
             let practices = retrying;
             if (!retrying) {
-                setState(EMPTY);
+                if (!recovering) setState(EMPTY);
                 try {
                     practices = practicesOf(await ownedRead((request) => fetchBillingPractices(request), owned));
                 } catch (discoveryError) {
@@ -143,11 +153,19 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
             const answered = read.filter((entry): entry is Extract<typeof entry, { bills: Invoice[] }> => 'bills' in entry);
             const fresh = answered.flatMap(({ practice, bills }) => bills.map((invoice) => ({ invoice, practiceId: practice.id, practiceName: practice.name })));
             const readIds = new Set(read.map((entry) => entry.practice.id));
+            for (const bill of fresh) readScope.issued.delete(keyOf(bill.practiceId, bill.invoice.id as string));
+            const arrivals = [...readScope.issued.values()].map(bill => ({ ...bill,
+                practiceName: practices?.find(practice => practice.id === bill.practiceId)?.name,
+            }));
             setState((current) => owns() ? ({
                 loading: false,
                 discoveryFailed: false,
                 // A retry keeps what the other practices already answered and replaces only what it read again.
-                bills: reconcile([...(retrying ? current.bills.filter((bill) => !readIds.has(bill.practiceId)) : []), ...fresh]),
+                bills: reconcile([
+                    ...(retrying ? current.bills.filter((bill) => !readIds.has(bill.practiceId)
+                        && !readScope.issued.has(keyOf(bill.practiceId, bill.invoice.id as string))) : []),
+                    ...fresh, ...arrivals,
+                ]),
                 failed: [
                     ...(retrying ? current.failed.filter((practice) => !readIds.has(practice.id)) : []),
                     ...read.filter((entry) => 'failed' in entry).map((entry) => entry.practice),
@@ -166,7 +184,7 @@ export const usePatientBills = (patientId: string | undefined, enabled: boolean,
         };
         // fetch* identities churn with their providers' caches; the read is keyed on who and what is asked.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [patientId, enabled, reloadKey, retryKey, viewer]);
+    }, [patientId, enabled, reloadKey, retryKey, viewer, recoveryKey]);
 
     const visible = publishedScope === readScope && ownsRead() ? state : EMPTY;
     const shown = useRef(visible);

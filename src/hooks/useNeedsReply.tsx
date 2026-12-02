@@ -83,31 +83,11 @@ export const useNeedsReply = ({
 
   const [dismissingSet, setDismissingSet] = useState<Set<string>>(new Set());
 
-  const getSortedMessages = useCallback(
-    (request: CommunicationRequest): Communication[] => {
-      const getTime = (msg: Communication): number =>
-        new Date(msg.sent || msg.meta?.lastUpdated || 0).getTime();
-      return [...getMessagesForRequest(request)].sort((a, b) => getTime(a) - getTime(b));
-    },
-    [getMessagesForRequest],
-  );
-
   const getLastCounterpartyMessage = useCallback(
-    (request: CommunicationRequest): Communication | undefined => {
-      const messages = getSortedMessages(request);
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const msg = messages[i];
-        const senderRef = msg.sender?.reference;
-        // A colleague at the same desk is not the counterparty. Treating them as one made their reply
-        // the thing awaiting an answer, and pointed the dismissal at their message rather than the
-        // patient's.
-        if (senderRef && !senderIsOurSide(senderRef)) {
-          return msg;
-        }
-      }
-      return undefined;
-    },
-    [getSortedMessages, senderIsOurSide],
+    (request: CommunicationRequest): Communication | undefined => latestMessageIn(
+      getMessagesForRequest(request).filter(({ sender }) => sender?.reference && !senderIsOurSide(sender.reference)),
+    ),
+    [getMessagesForRequest, senderIsOurSide],
   );
 
   const needsReply = useCallback(
@@ -115,7 +95,6 @@ export const useNeedsReply = ({
       if (!enabled) return false;
       const request = requests.find((r) => r.id === threadId);
       if (!request) return false;
-      const messages = getSortedMessages(request);
       // ANSWERED, NOT "ANSWERED BY ME".
       //
       // Spencer, 2026-08-27: "once someone replies it should no longer show in anyone's waiting on
@@ -125,7 +104,7 @@ export const useNeedsReply = ({
       //
       // Dismissing stays personal, which is the other half of the same ruling: it clears the thread for
       // the one who pressed it and leaves it owed for the rest of the desk until somebody replies.
-      const lastMsg = messages[messages.length - 1];
+      const lastMsg = latestMessageIn(getMessagesForRequest(request));
       if (senderIsOurSide(lastMsg?.sender?.reference)) return false;
       if (getUnreadCountForRequest(threadId) > 0) return false;
       const lastCounterpartyMsg = getLastCounterpartyMessage(request);
@@ -133,9 +112,9 @@ export const useNeedsReply = ({
       // Read off the LATEST message, which is the same message whenever the thread is owed and is what
       // `threadNeedsMyReply` asks on every other surface. Asking one question of one resource is the
       // whole point of the change.
-      return !isDismissedBy(latestMessageIn(messages), selfRef);
+      return !isDismissedBy(lastMsg, selfRef);
     },
-    [enabled, requests, getSortedMessages, getLastCounterpartyMessage, getUnreadCountForRequest, senderIsOurSide, selfRef],
+    [enabled, requests, getMessagesForRequest, getLastCounterpartyMessage, getUnreadCountForRequest, senderIsOurSide, selfRef],
   );
 
   const getLastCounterpartyMessageId = useCallback(
@@ -162,8 +141,7 @@ export const useNeedsReply = ({
   const dismiss = useCallback(
     (threadId: string, lastCounterpartyMessageId: string) => {
       const request = requests.find((r) => r.id === threadId);
-      const messages = request ? getSortedMessages(request) : [];
-      const latest = latestMessageIn(messages);
+      const latest = request ? latestMessageIn(getMessagesForRequest(request)) : undefined;
 
       // You may only dismiss the message you actually saw. If the thread has moved on since the band
       // rendered, somebody wrote in between, and marking the current latest would take the thread out
@@ -196,7 +174,7 @@ export const useNeedsReply = ({
           });
         });
     },
-    [requests, getSortedMessages, selfRef, saveCommunicationBundle],
+    [requests, getMessagesForRequest, selfRef, saveCommunicationBundle],
   );
 
   const isDismissing = useCallback(

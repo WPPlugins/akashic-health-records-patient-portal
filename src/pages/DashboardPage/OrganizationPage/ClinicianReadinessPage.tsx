@@ -9,9 +9,10 @@ import { usePhotoUrl } from "../../../hooks/usePhotoUrl";
 import { useStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import type { PractitionerWithRoles } from "../../../services/PractitionerService";
 import { resolveScope, type Combination } from "../../../utils/booking/bookabilityScopes";
-import { summarizeServiceOffers } from "../../../utils/booking/serviceOffers";
+import { summarizeServiceOffers, unavailableServiceReasons } from "../../../utils/booking/serviceOffers";
 import { resolveProviderSetupChain, type ChainLink, type ChainLinkId } from "../../../utils/booking/providerSetupChain";
 import { blockerCopy } from "../../../utils/booking/bookabilityCopy";
+import { fixGuidance } from "../../../utils/booking/blockerFixOwner";
 import { isPatientOnly, type BookabilityBlocker } from "../../../utils/booking/bookabilityReasons";
 import { isClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { practitionerIdOfRole, seatCapacityAdmits, useSeatStanding, type SeatStanding } from "../../../utils/seatStanding";
@@ -34,6 +35,7 @@ type ClinicianReadiness = {
   roleLabel: string;
   inPersonReady: boolean;
   telehealthReady: boolean;
+  telehealthOff: boolean;
   telehealthReason?: string;
   telehealthAction?: ReasonAction;
   /** Why in-person visits cannot be booked, when no earlier setup step already says so. */
@@ -108,16 +110,26 @@ const isWhole = (bundle: Pick<Bundle, "link">) => !isSearchTruncated(bundle) && 
 // resolveScope's own service x location combinations, split on the practice's video location, and
 // the reason is the first unmet step of resolveProviderSetupChain. While loading or after a failed
 // read the rows are not an answer, so callers must check both flags before reading them.
-export const useClinicianReadiness = () => {
+export type ClinicianReadinessReads = {
+  practitioners: ReturnType<typeof useFhirPractitioners>;
+  services: ReturnType<typeof useFhirHealthcareServices>;
+  locations: ReturnType<typeof useFhirLocations>;
+};
+
+export const useClinicianReadiness = (sharedReads?: ClinicianReadinessReads, { explainUnavailable = false } = {}) => {
   const seatStanding = useSeatStanding();
-  const { practitionersList, practitionersBundle, loading: practitionersLoading, error: practitionersError, loadPractitioners } = useFhirPractitioners();
+  const autoLoad = !sharedReads;
+  const practitionerRead = useFhirPractitioners({ autoLoad });
+  const serviceRead = useFhirHealthcareServices({ autoLoad });
+  const locationRead = useFhirLocations({ autoLoad });
+  const { practitionersList, practitionersBundle, loading: practitionersLoading, error: practitionersError, loadPractitioners, readCurrentPractitioners } = sharedReads?.practitioners ?? practitionerRead;
   const {
     schedulesList, schedulesBundle, loading: schedulesLoading, error: schedulesError,
     restricted: schedulesRestricted, loadSchedules,
   } = useFhirSchedules();
-  const { healthcareServicesList, healthcareServicesBundle, loading: servicesLoading, error: servicesError, loadHealthcareServices } = useFhirHealthcareServices();
+  const { healthcareServicesList, healthcareServicesBundle, loading: servicesLoading, error: servicesError, loadHealthcareServices } = sharedReads?.services ?? serviceRead;
   const { wpOrganization, currentOrganization } = useAuthServiceContext();
-  const { locationsList, locationsBundle, loading: locationsLoading, error: locationsError, loadLocations } = useFhirLocations();
+  const { locationsList, locationsBundle, loading: locationsLoading, error: locationsError, loadLocations } = sharedReads?.locations ?? locationRead;
 
   // A seat or setup saved elsewhere on the page changes the roles this reads.
   useEffect(() => onPractitionerRolesChanged(() => void loadPractitioners?.(true)), [loadPractitioners]);
@@ -129,10 +141,11 @@ export const useClinicianReadiness = () => {
   // Only a whole catalogue proves a service outside it is gone; a partial one says nothing about what it left out.
   const catalogue = healthcareServicesBundle && isWhole(healthcareServicesBundle) ? healthcareServicesList : undefined;
   const ctx = useStaffBookabilityContext({
-    practitioners: seatHolders,
+    practitioners: practitionersList,
     healthcareServicesList,
     healthcareServicesComplete: catalogue !== undefined,
     locationCount: onlySites(locationsList).length,
+    locationsList,
   });
 
   const resolved = useMemo(() => {
@@ -194,6 +207,7 @@ export const useClinicianReadiness = () => {
         roleLabel: formatFhirCodeableConcept(role?.code?.[0]) || "Clinician",
         inPersonReady,
         telehealthReady,
+        telehealthOff: telehealthBlocker === "ORG_TELEHEALTH_DISABLED",
         telehealthReason,
         telehealthAction: blockerAction(telehealthBlocker),
         inPersonReason: inPerson?.reason,
@@ -241,6 +255,10 @@ export const useClinicianReadiness = () => {
     !error &&
     (organizationPending || !seatStanding || practitionersLoading || schedulesLoading || servicesLoading || locationsLoading ||
       !practitionersBundle || !schedulesBundle || !healthcareServicesBundle || !locationsBundle);
+  const serviceOffers = !loading && !error ? resolved.serviceOffers : undefined;
+  const unavailableReasons = useMemo(() => explainUnavailable && serviceOffers
+    ? unavailableServiceReasons(serviceOffers.unbookable, schedulesList, ctx)
+    : undefined, [explainUnavailable, serviceOffers, schedulesList, ctx]);
   const evidence = useMemo(() => ({
     practitionersBundle, schedulesBundle: schedulesRestricted ? undefined : schedulesBundle, healthcareServicesBundle, locationsBundle,
     seatStanding, currentOrganization, organization: wpOrganization?.current,
@@ -255,7 +273,10 @@ export const useClinicianReadiness = () => {
   };
   return {
     readiness: resolved.readiness,
-    serviceOffers: !loading && !error ? resolved.serviceOffers : undefined,
+    readCurrentPractitioners,
+    practitionersList,
+    serviceOffers,
+    unavailableReasons,
     loading, error, retry, evidence, schedulesRestricted,
   };
 };
@@ -263,10 +284,14 @@ export const useClinicianReadiness = () => {
 // admin-v2 "Clinician appointment readiness status" (2026-09-18 ruling). A loading or failed read
 // never renders as zero seats or as ready.
 // Booking rules is a Practice Dashboard panel, so only a parent that hosts it can open it.
-const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: () => void } = {}) => {
+type BookingRulesLink = { onOpenBookingRules?: () => void };
+
+export const ClinicianReadinessContent = ({ onOpenBookingRules, read }: BookingRulesLink & {
+  read: ReturnType<typeof useClinicianReadiness>;
+}) => {
   const navigate = useNavigate();
   const { canView, canManage, schedulesScope } = useStaffPermissionServiceContext();
-  const { readiness, loading, error, retry, schedulesRestricted } = useClinicianReadiness();
+  const { readiness, loading, error, retry, schedulesRestricted } = read;
 
   if (loading) {
     const progress = "Checking services and working hours. This can take a moment.";
@@ -319,7 +344,7 @@ const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: (
     action.to === "staff" ? canView("staff") && Boolean(r.entry.practitioner.id)
       : action.to === "schedules" ? canView("schedules") && schedulesScope === "all"
         : action.to === "locations" ? canManage("organization")
-        : Boolean(onOpenBookingRules);
+        : canManage("organization") && Boolean(onOpenBookingRules);
   const open = (action: ReasonAction, r: ClinicianReadiness) => {
     if (action.to === "staff") navigate(`/dashboard/staff/${r.entry.practitioner.id}/${action.tab}`);
     else if (action.to === "locations") navigate("/dashboard/organization/locations");
@@ -335,13 +360,20 @@ const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: (
         : action.to === "locations" ? "Open Locations" : "Open Booking rules";
   const renderAction = (action: ReasonAction | undefined, r: ClinicianReadiness) => {
     if (!action) return null;
-    return mayReach(action, r) ? (
-      <span className="block pt-1.5">
-        <button type="button" className="btn btn-blue-ghost" onClick={() => open(action, r)}>{actionLabel(action)}</button>
-      </span>
-    ) : (
-      <span className="block pt-1 text-xs text-muted-foreground">A practice administrator needs to update this.</span>
-    );
+    const guidance = action.to === "bookingRules"
+      ? fixGuidance("ORG_TELEHEALTH_DISABLED", canManage("organization")).text
+      : undefined;
+    const reachable = mayReach(action, r);
+    return <>
+      {(guidance || !reachable) && (
+        <span className="block pt-1 text-xs text-muted-foreground">{guidance ?? "A practice administrator needs to update this."}</span>
+      )}
+      {reachable && (
+        <span className="block pt-1.5">
+          <button type="button" className="btn btn-blue-ghost" onClick={() => open(action, r)}>{actionLabel(action)}</button>
+        </span>
+      )}
+    </>;
   };
 
   const renderRow = (r: ClinicianReadiness, isBlocked: boolean) => (
@@ -358,7 +390,9 @@ const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: (
         {/* The modes sit at the card's inset, under the avatar, as the deck draws them. */}
         <span className="flex flex-wrap gap-x-[18px] gap-y-1.5 pt-3 text-xs">
           <span className={statusClass(r.inPersonReady)}>In person · {r.inPersonReady ? "ready" : "not ready"}</span>
-          <span className={statusClass(r.telehealthReady)}>Telehealth · {r.telehealthReady ? "ready" : "not ready"}</span>
+          {r.telehealthOff ? <span className="text-muted-foreground">Video off</span> : (
+            <span className={statusClass(r.telehealthReady)}>{r.telehealthReady ? "Video visits ready" : "Video visits need setup"}</span>
+          )}
         </span>
         {r.hoursEnd && (
           <span className="mt-1 block text-xs text-amber-ink">{`Hours end ${formatScheduleDate(r.hoursEnd)}. Extend them in Schedules so this clinician stays bookable.`}</span>
@@ -455,5 +489,9 @@ const ClinicianReadinessPage = ({ onOpenBookingRules }: { onOpenBookingRules?: (
     </div>
   );
 };
+
+const ClinicianReadinessPage = (props: BookingRulesLink) => (
+  <ClinicianReadinessContent {...props} read={useClinicianReadiness()} />
+);
 
 export default ClinicianReadinessPage;

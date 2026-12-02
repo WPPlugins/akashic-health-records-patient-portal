@@ -1,6 +1,6 @@
 import type { Bundle } from 'fhir/r4';
 import { fetchAllBundlePages } from './fetchAllBundlePages';
-import { AS_OF_INCOMPLETE_RELATION, isAsOfIncomplete, SEARCH_TRUNCATED_RELATION } from './searchTruncation';
+import { AS_OF_INCOMPLETE_RELATION, AS_OF_SERVED_RELATION, isAsOfIncomplete, SEARCH_TRUNCATED_RELATION } from './searchTruncation';
 import { markSearchStarted, startSearch } from './writeThroughHold';
 import { RECENT_WRITES_UNRESOLVED_RELATION, mayMissRecentWrite } from './recentWritesUnresolved';
 
@@ -58,6 +58,7 @@ export async function fetchAllPagesAsBundle<T>(
     let firstPage: Bundle<T> | undefined;
     // Any page served as of a cutoff may say it is incomplete; the merged answer says so whichever page did.
     let asOfIncomplete = false;
+    let servedAtCutoff: NonNullable<Bundle<T>['link']>[number] | undefined;
     // Any page saying it may be missing a recent change makes the whole list say so, not only the first.
     let unresolved = false;
     const started = startSearch();
@@ -69,6 +70,7 @@ export async function fetchAllPagesAsBundle<T>(
         // only `entry` on it.
         if (firstPage === undefined) firstPage = page;
         if (isAsOfIncomplete(page)) asOfIncomplete = true;
+        servedAtCutoff ??= page.link?.find(link => link.relation === AS_OF_SERVED_RELATION);
         if (mayMissRecentWrite(page)) unresolved = true;
         return page;
     }, maxPages);
@@ -78,6 +80,7 @@ export async function fetchAllPagesAsBundle<T>(
     if (asOfIncomplete && !links.some((link) => link.relation === AS_OF_INCOMPLETE_RELATION)) {
         links.push({ relation: AS_OF_INCOMPLETE_RELATION, url: '' });
     }
+    if (servedAtCutoff && !links.some(link => link.relation === AS_OF_SERVED_RELATION)) links.push(servedAtCutoff);
     if (unresolved && !mayMissRecentWrite({ link: links })) links.push({ relation: RECENT_WRITES_UNRESOLVED_RELATION, url: '' });
 
     return markSearchStarted({

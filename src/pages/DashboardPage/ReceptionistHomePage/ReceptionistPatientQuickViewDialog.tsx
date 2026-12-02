@@ -18,7 +18,8 @@ interface ReceptionistPatientQuickViewDialogProps {
   error?: string;
   onOpenChange: (open: boolean) => void;
   onBack: () => void;
-  onViewFullProfile: () => void;
+  opensDeskWorkspace: boolean;
+  onOpenPatient: () => void;
 }
 
 export default function ReceptionistPatientQuickViewDialog({
@@ -28,7 +29,8 @@ export default function ReceptionistPatientQuickViewDialog({
   error,
   onOpenChange,
   onBack,
-  onViewFullProfile,
+  opensDeskWorkspace,
+  onOpenPatient,
 }: ReceptionistPatientQuickViewDialogProps) {
   const patientName = patient
     ? formatFhirHumanName(patient.name, { emptyText: "Patient" })
@@ -59,11 +61,11 @@ export default function ReceptionistPatientQuickViewDialog({
             variant="link"
             size="sm"
             className="ahr-receptionist-patient-quick-view-dialog__full-profile"
-            onClick={onViewFullProfile}
+            onClick={onOpenPatient}
             disabled={!patient}
           >
-            View full profile
-            <ExternalLink size={14} />
+            {opensDeskWorkspace ? "Open patient workspace" : "View full profile"}
+            {!opensDeskWorkspace && <ExternalLink size={14} aria-hidden="true" />}
           </Button>
         </DialogHeader>
 

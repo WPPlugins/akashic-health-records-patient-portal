@@ -1,6 +1,6 @@
 import { useProxyCannotAddToRecord } from '../../../../hooks/useProxyCannotAddToRecord';
-import { useState, useEffect, useMemo, useRef } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { dayKeyOf } from "../../../../utils/patientRecordStream";
 import { Observation } from "fhir/r4";
 import {
@@ -104,15 +104,18 @@ import {
 } from '../../../../utils/observationPanelValue';
 import { SourcePractice } from '../../../../components/ui/source-practice';
 import { isFromAnotherHealthSystem } from '../../../../utils/personalRecordSource';
-import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { isRecordReadingPath, RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../../contexts/RecordPracticeContext';
+import { RecordNameFilter, matchesRecordName } from '../../../../components/RecordNameFilter/RecordNameFilter';
+import { usePagedObservations } from '../../../../hooks/usePagedObservations';
+import { useChartWriteRefresh } from '../../../../hooks/useChartWriteRefresh';
 import { SELF_REPORTED_SOURCE_WORDS, selfReportedSourceOf } from '../../../../utils/selfReportedSource';
-import { laterThan } from '../../../../utils/writeThroughHold';
+import { laterThan, onViewerChange, viewerEpoch } from '../../../../utils/writeThroughHold';
 import { GENERIC_ENTRY_HELD_NOTE, editDropsSourceNote, releasableOriginOf } from '../../../../utils/releaseOrigin';
 import { OwnEntryQuestion } from '../../../../components/ui/own-entry-question';
 import { useOwnEntryAnswer } from '../../../../hooks/useOwnEntryAnswer';
 import { OWN_ENTRY_PRODUCERS } from '../../../../utils/conditionContentClass';
-import { VitalsForm } from '../../ClinicianOverviewPage/VitalsForm';
-import { vitalsVisit, vitalsVisitLine } from '../../../../utils/vitalsVisit';
+import { RecordVitalsSheet } from '../../ClinicianOverviewPage/RecordVitalsSheet';
+import { vitalsVisit } from '../../../../utils/vitalsVisit';
 import { observationPractice } from '../../../../utils/observationPractice';
 import { pickableInterpretations } from '../../../../utils/observationInterpretation';
 import { shownUnit } from "../../../../utils/plainUnit";
@@ -190,6 +193,7 @@ export const mayOpenObservationRecord = (
 
 const Observations = () => {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   // A History row for one day of readings opens this list on that day (item 49).
   const [searchParams, setSearchParams] = useSearchParams();
   const day = searchParams.get("day") ?? undefined;
@@ -208,8 +212,26 @@ const Observations = () => {
  * - every save from a chart ran `if (id) navigate(...)`, since the patient id is always truthy.
  */
   const { observationId, encounterStateId } = useParams<{ observationId: string; encounterStateId: string }>();
-  const { loading, error, refused, observationsList: listedObservations, refreshObservations } = useFhirObservations();
   const { patientState, encounterState } = usePatientServiceContext();
+  const { userRole, USER_ROLES, currentUser, currentOrganization, wpOrganization, actingAs } = useAuthServiceContext();
+  // Presentation only - the server still authorizes every write.
+  const isSimple = userRole === USER_ROLES.PATIENT || userRole === USER_ROLES.RELATED_PERSON;
+  const patientHasPractice = Boolean(currentOrganization?.id ?? wpOrganization?.current?.id);
+  const paged = isSimple && isRecordReadingPath(pathname) && !day && !observationId && !encounterStateId;
+  const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const [selectedObservation, setSelectedObservation] = useState<Observation | null>(null);
+  const [openSheet, setOpenSheet] = useState(false);
+  const fullRead = useFhirObservations({ autoLoad: !paged || Boolean(selectedObservation) || (openSheet && patientHasPractice) });
+  const pageOwner = paged && patientState?.id
+    ? [viewer, patientState.id, currentUser?.fhir?.resourceType, currentUser?.fhir?.id, actingAs?.relatedPersonId,
+      wpOrganization?.current?.id, currentOrganization?.id].join('|')
+    : undefined;
+  const [nameQuery, setNameQuery] = useState("");
+  const searchedName = paged ? nameQuery.trim() || undefined : undefined;
+  const pages = usePagedObservations(pageOwner, patientState?.id, searchedName);
+  const { loading, error, refused, observationsList: listedObservations } = paged ? pages : fullRead;
+  const refreshObservations = paged ? pages.refresh : fullRead.refreshObservations;
+  useChartWriteRefresh('Observation', Boolean(pageOwner), pages.refresh);
   // Vitals recorded while a visit is open belong to that visit.
   const vitalsEncounter = vitalsVisit(encounterState, patientState?.id, encounterStateId);
   // An own report this patient just saved, as the server admitted it, stands in for its row until the list holds that
@@ -226,13 +248,11 @@ const Observations = () => {
   const { createObservationOnce, updateObservation, fetchObservation, recordSelfReport, editSelfReport } =
     useObservationServiceContext();
   const { fetchValueSet, valueSetUrls } = useValueSetServiceContext();
-  const { userRole, USER_ROLES, currentUser, currentOrganization, wpOrganization, actingAs } = useAuthServiceContext();
   // Only the patient adding a reading about themself may make it their own report; a caregiver or a helper acting
   // for them, and every edit, keep the ordinary path.
   const patientReportsForSelf = userRole === USER_ROLES.PATIENT && !actingAs;
   // With no practice the patient's ordinary update is refused, so a patient there is offered an edit only on a reading
   // they reported themself, which has its own typed edit. At a practice the ordinary edit stands.
-  const patientHasPractice = Boolean(currentOrganization?.id ?? wpOrganization?.current?.id);
   const patientMayEdit = (observation: Observation) =>
     !patientReportsForSelf || patientHasPractice || Boolean(selfReportedSourceOf(observation));
   const proxyCannotAdd = useProxyCannotAddToRecord();
@@ -240,9 +260,6 @@ const Observations = () => {
   useEffect(() => {
     if (proxyCannotAdd) setOpenSheet(false);
   }, [proxyCannotAdd]);
-  // Presentation only - the server still authorizes every write.
-  const isSimple =
-    userRole === USER_ROLES.PATIENT || userRole === USER_ROLES.RELATED_PERSON;
   // The practice a staff reader acts in: another practice's reading is read here, not changed.
   const readerOrganizationId = isSimple ? undefined : currentOrganization?.id ?? wpOrganization?.current?.id;
 
@@ -255,8 +272,6 @@ const Observations = () => {
       ? `${currentUser.fhir.resourceType}/${currentUser.fhir.id}`
       : undefined;
 
-  const [selectedObservation, setSelectedObservation] =
-    useState<Observation | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState<boolean>(false);
   // The record's practice context: its own readings under a named practice; the empty state speaks for the whole record.
   const practiceView = useRecordPracticeView(observationsList, recordPracticeId);
@@ -268,7 +283,12 @@ const Observations = () => {
   const [readingLimit, setReadingLimit] = useState(READINGS_STEP);
   // One kind of reading at a time, so a single reading is not buried under hundreds of another kind.
   const [readingKind, setReadingKind] = useState(ALL_READING_KINDS);
-  useEffect(() => { setReadingLimit(READINGS_STEP); setReadingKind(ALL_READING_KINDS); }, [day, patientState?.id]);
+  const moreTarget = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setReadingLimit(READINGS_STEP);
+    setReadingKind(ALL_READING_KINDS);
+    setNameQuery("");
+  }, [day, patientState?.id, pageOwner]);
   // A coded name can carry its code list's type in brackets, "Cigarette pack-years (observable entity)".
   // Only a coding's display is cleaned; text someone typed is shown as written.
   const CODE_TAGS = new RegExp(" [(](observable entity|finding|disorder|procedure|qualifier value|regime/therapy|situation|substance|body structure)[)]", "g");
@@ -284,7 +304,6 @@ const Observations = () => {
     return reason ? name + " unavailable (" + reason + ")" : name + " not recorded";
   };
   useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedObservation(null); setReadingLimit(READINGS_STEP); });
-  const [openSheet, setOpenSheet] = useState(false);
   // The usual unit of the test last picked from the search, kept with its code so another code shows the full list.
   const [usualUnit, setUsualUnit] = useState<{ code: string; unit: string } | undefined>();
   // Staff recording vital signs they took: the typed native route that asks where they came from.
@@ -1085,7 +1104,7 @@ const Observations = () => {
     loadObservationForEdit(observation);
   };
 
-  useFhirObservationBroadcast();
+  useFhirObservationBroadcast(pageOwner ? pages.refresh : undefined);
   useFhirObservationTargetedBroadcast({
     observation: selectedObservation || undefined,
     isOpen: showDisplayModal,
@@ -1196,7 +1215,7 @@ const Observations = () => {
   // arrive via the WebSocket broadcast handler and are appended to the end of the array
   // (see useFhirObservationBroadcast) - so sort by effectiveDateTime explicitly.
   const recentHeight = (() => {
-    const heights = (observationsList ?? [])
+    const heights = (paged ? fullRead.observationsList : observationsList)
       .filter(
         (o) =>
           o.code?.coding?.some(
@@ -1450,8 +1469,28 @@ const Observations = () => {
   const readingKinds = [...everyReading.reduce((kinds, each) => kinds.set(readingKindOf(each), (kinds.get(readingKindOf(each)) ?? 0) + 1), new Map<string, number>())]
     .sort(([a], [b]) => a.localeCompare(b));
   const shownKind = readingKinds.some(([kind]) => readingKindValue(kind) === readingKind) ? readingKind : ALL_READING_KINDS;
-  const orderedReadings = shownKind === ALL_READING_KINDS ? everyReading
-    : everyReading.filter((each) => readingKindValue(readingKindOf(each)) === shownKind);
+  const orderedReadings = everyReading.filter((each) => {
+    const name = readingKindOf(each);
+    return (shownKind === ALL_READING_KINDS || readingKindValue(name) === shownKind)
+      && (paged || matchesRecordName(nameQuery, name));
+  });
+  const canLoadMore = paged && pages.hasMore && !pages.loadingMore && !pages.moreError;
+  const loadMore = pages.loadMore;
+  const hasMatches = orderedReadings.length > 0;
+  useEffect(() => {
+    if (!canLoadMore) return;
+    // Authorization or the practice view can leave a server page empty.
+    if (!hasMatches) {
+      void loadMore();
+      return;
+    }
+    if (!moreTarget.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) void loadMore();
+    }, { rootMargin: "240px" });
+    observer.observe(moreTarget.current);
+    return () => observer.disconnect();
+  }, [canLoadMore, hasMatches, loadMore]);
 
   return (
     <>
@@ -1478,20 +1517,13 @@ const Observations = () => {
           </div>
           )}
           {!isSimple && (
-            <Sheet open={openVitals && !refused} onOpenChange={setOpenVitals}>
-              <SheetContent side="right" className="ak-panel gap-0 w-full sm:max-w-[700px] overflow-y-auto">
-                <SheetHeader className="ak-overlay__header">
-                  <SheetTitle className="ak-overlay__title flex gap-3"><Stethoscope /> Record vitals</SheetTitle>
-                  <SheetDescription>
-                    Readings taken here are recorded as this practice&apos;s own when you answer &quot;Measured here&quot;. A reading copied from another record is kept, but a records release leaves it out.
-                  </SheetDescription>
-                </SheetHeader>
-                <div className="ak-overlay__body flex-1">
-                  <p className="text-sm mb-3" data-testid="vitals-visit-line">{vitalsVisitLine(vitalsEncounter)}</p>
-                  <VitalsForm patient={patientState ?? undefined} encounter={vitalsEncounter} rowKey="chart" askWhen />
-                </div>
-              </SheetContent>
-            </Sheet>
+            <RecordVitalsSheet
+              open={openVitals && !refused}
+              onOpenChange={setOpenVitals}
+              patient={patientState ?? undefined}
+              encounter={vitalsEncounter}
+              rowKey="chart"
+            />
           )}
           <Sheet open={openSheet && !proxyCannotAdd} onOpenChange={setSheetOpen}>
             <SheetContent
@@ -2941,6 +2973,13 @@ const Observations = () => {
         </div>
 
 
+        {isSimple && (paged || (!error && !loading && observationsList.length > 0)) && (
+          <RecordNameFilter label="Filter readings by name" value={nameQuery} onChange={value => {
+            setNameQuery(value);
+            setReadingLimit(READINGS_STEP);
+          }} />
+        )}
+
         {error ? (
           <div className="flex flex-col items-center font-normal justify-center p-8 text-center space-y-5 pt-[100px]">
             <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
@@ -2954,13 +2993,13 @@ const Observations = () => {
             {!refused && (
             <Button
               className="cursor-pointer bg-primary rounded p-2 text-white hover:bg-primary/80 px-4"
-              onClick={() => window.location.reload()}
+              onClick={() => { if (paged) void pages.refresh(); else window.location.reload(); }}
             >
               Retry
             </Button>
             )}
           </div>
-        ) : !loading && observationsList.length === 0 ? (
+        ) : !loading && !searchedName && observationsList.length === 0 && !pages.hasMore && !pages.incomplete ? (
           <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
             <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
             <p className="text-lg font-bold">
@@ -2978,7 +3017,6 @@ const Observations = () => {
         ) : loading ? (
           <AppSpinner />
         ) : (
-          observationsList.length !== 0 && (
             <div className="gap-3 grid grid-cols-12">
               <div className="col-span-12"><RecordPracticeNote view={practiceView} /></div>
               {day && (
@@ -3000,20 +3038,26 @@ const Observations = () => {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value={ALL_READING_KINDS}>All readings ({everyReading.length})</SelectItem>
+                      <SelectItem value={ALL_READING_KINDS}>All readings{!pages.hasMore && !pages.incomplete && ` (${everyReading.length})`}</SelectItem>
                       {readingKinds.map(([kind, count]) => (
-                        <SelectItem key={kind} value={readingKindValue(kind)}>{kind} ({count})</SelectItem>
+                        <SelectItem key={kind} value={readingKindValue(kind)}>{kind}{!pages.hasMore && !pages.incomplete && ` (${count})`}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
               )}
-              {orderedReadings.slice(0, readingLimit).map((observation: Observation) => {
+              {!hasMatches && nameQuery.trim() && !pages.hasMore && !pages.incomplete && (
+                <p className="col-span-12 text-sm text-secondary" role="status">No readings match that name.</p>
+              )}
+              {(paged ? orderedReadings : orderedReadings.slice(0, readingLimit)).map((observation: Observation) => {
                 const { text: statusText } = getStatusDisplay(observation);
                 // A blood pressure is its two halves; otherwise the stored value, and the parts beside it.
                 // Parts become the value only when the stored value has nothing this list can show.
                 const pressure = bloodPressureReading(observation, partWords);
-                const own = pressure ? undefined : ownValueText(observation);
+                const storedValue = pressure ? undefined : ownValueText(observation);
+                const own = observation.valueQuantity && storedValue?.endsWith(" kg")
+                  && /^(body )?weight$/i.test(readingKindOf(observation))
+                  ? storedValue.slice(0, -3) + " kilograms" : storedValue;
                 const hasParts = (observation.component ?? []).length > 0;
                 const partsWords = (observation.component ?? []).map(partWords).join(", ");
                 const mainValue = pressure ?? own ?? (hasParts ? partsWords : "");
@@ -3101,15 +3145,25 @@ const Observations = () => {
                   </Card>
                 );
               })}
-              {orderedReadings.length > readingLimit && (
+              {!paged && orderedReadings.length > readingLimit && (
                 <div className="col-span-12 flex justify-center">
                   <Button type="button" variant="outline" onClick={() => setReadingLimit((limit) => limit + READINGS_STEP)}>
                     Show more readings ({orderedReadings.length - readingLimit} more)
                   </Button>
                 </div>
               )}
+              {paged && pages.hasMore && (
+                <div ref={moreTarget} className="col-span-12 grid justify-items-center gap-2">
+                  {pages.moreError && <p role="alert">{pages.moreError}</p>}
+                  {pages.loadingMore && <p role="status">Loading older readings…</p>}
+                  {searchedName && hasMatches && <p className="text-sm text-secondary" role="status">Showing {orderedReadings.length} matching readings so far.</p>}
+                  <Button type="button" variant="outline" disabled={pages.loadingMore} onClick={() => { void loadMore(); }}>
+                    {pages.moreError ? "Try loading older readings again" : "Load older readings"}
+                  </Button>
+                </div>
+              )}
+              {paged && pages.incomplete && <p className="col-span-12 text-sm text-secondary" role="status">Some readings are missing from this view.</p>}
             </div>
-          )
         )}
 
         {selectedObservation && (
@@ -3126,7 +3180,7 @@ const Observations = () => {
               <FhirObservationDisplay
                 observation={selectedObservation}
                 isOpen={showDisplayModal}
-                history={observationsList}
+                history={paged && fullRead.listIsThisPatients ? fullRead.observationsList : observationsList}
                 showReportedSource={!isSimple}
                 onClose={() => {
                   setShowDisplayModal(false);

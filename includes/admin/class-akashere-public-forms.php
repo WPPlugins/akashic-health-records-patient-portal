@@ -188,9 +188,11 @@ class AKASHERE_Public_Forms {
         $picker = $catalog['forms'] ?? array();
         $floor = $catalog['readFloor'] ?? 0;
         $api_base = self::picker_api_base();
+        $legacy_base = preg_replace('#/v1/R4$#', '/R4', $api_base);
+        $same_stack_bases = array($legacy_base, preg_replace('#/R4$#', '/v1/R4', $legacy_base));
         foreach ($local as $id => $form) {
             if (($form['installation'] ?? null) !== $installation || ($form['pickerChangedAt'] ?? 0) < $floor
-                || ($form['pickerApiBase'] ?? null) !== $api_base) {
+                || '' === $api_base || !in_array($form['pickerApiBase'] ?? null, $same_stack_bases, true)) {
                 continue;
             }
             if (empty($form['handle'])) {

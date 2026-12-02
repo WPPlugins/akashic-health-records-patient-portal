@@ -6,7 +6,7 @@ import { useFhirEncounters } from "../../../../../hooks/useFhirEncounters";
 import { useFhirAppointments } from "../../../../../hooks/useFhirAppointments";
 import { appointmentStartOf } from "../../../../../utils/visitWhen";
 import { useFhirObservations } from "../../../../../hooks/useFhirObservations";
-import { useFhirClinicalImpressions } from "../../../../../hooks/useFhirClinicalImpressions";
+import { useVisitClinicalImpressions } from "../../../../../hooks/useFhirClinicalImpressions";
 import { useFhirConditions } from "../../../../../hooks/useFhirConditions";
 import { useFhirDocumentReferences } from "../../../../../hooks/useFhirDocumentReferences";
 import { useFhirDiagnosticReports } from "../../../../../hooks/useFhirDiagnosticReports";
@@ -88,7 +88,7 @@ const SectionHeading = ({ children }: { children: React.ReactNode }) => (
 );
 
 export const VisitDetail = () => {
-    const { visitId } = useParams<{ visitId: string }>();
+    const { visitId = "" } = useParams<{ visitId: string }>();
     const navigate = useNavigate();
     // Supplied by RecordDetailOverlay. Closing is not a navigation away from the record - the
     // record is still mounted behind this - so it must not be written as one.
@@ -96,7 +96,7 @@ export const VisitDetail = () => {
 
     const { encountersList, loading: encountersLoading, error: encountersError } = useFhirEncounters();
     const { observationsList, loading: observationsLoading, error: observationsError, incomplete: observationsIncomplete } = useFhirObservations();
-    const { clinicalImpressionsList, loading: impressionsLoading, error: impressionsError, incomplete: impressionsIncomplete } = useFhirClinicalImpressions();
+    const { clinicalImpressionsList, loading: impressionsLoading, error: impressionsError, incomplete: impressionsIncomplete } = useVisitClinicalImpressions(visitId);
     const { conditionsList, loading: conditionsLoading, error: conditionsError, incomplete: conditionsIncomplete } = useFhirConditions();
     const { documentReferencesList, loading: documentsLoading, error: documentsError, incomplete: documentsIncomplete } = useFhirDocumentReferences();
     const { diagnosticReportsList, loading: reportsLoading, error: reportsError, incomplete: reportsIncomplete } = useFhirDiagnosticReports();

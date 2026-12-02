@@ -52,8 +52,7 @@ export interface RelatedPersonIdentity {
 // "My pending caregiver invitations" (Slice A, Phase 1, Task 11) - the shape returned by
 // `GET /RelatedPerson/my-pending-invitations`, a CALLER-SCOPED list for an existing-account holder
 // (logged in as a Patient) discovering pending RelatedPerson links where they are the invitee.
-// `invitedBy.name` is the inviting patient's HumanName, PHI-minimized server-side (name only); it is
-// undefined when that patient couldn't be resolved - callers must fall back gracefully, never throw.
+// `invitedBy.name` is the account subject's HumanName. Guardianship invitations identify their sender in `origin`.
 /**
  * WHAT AN INVITATION IS OFFERING, in the two values the copy branches on.
  *
@@ -64,9 +63,10 @@ export interface RelatedPersonIdentity {
  */
 export type InvitedAuthorityScope = 'view-only' | 'acts-on-their-behalf';
 
-/** Set when a staff-witnessed guardian declaration made the invitation; `unavailable` when that could not be verified. */
+/** The origin of a guardianship invitation. */
 export type GuardianInvitationOrigin =
     | { kind: 'staff-guardian-declaration'; relationship: 'parent' | 'legal-guardian'; practiceName?: string }
+    | { kind: 'co-guardian'; inviterName?: HumanName[] }
     | { kind: 'unavailable' };
 
 export interface PendingInvitation {
@@ -89,7 +89,7 @@ export interface PendingInvitation {
      * arrive through this same invitation, and only one of them is a caregiver.
      */
     grantScope?: InvitedAuthorityScope;
-    /** Present when a staff-witnessed guardian declaration made this invitation; absent for an ordinary one. */
+    /** Present for a guardianship invitation. */
     origin?: GuardianInvitationOrigin;
     /**
      * Whether it can be accepted now. `ended`: a guardianship of someone who has since turned 18, shown but never
@@ -103,6 +103,7 @@ export interface PendingInvitation {
 export interface InvitationStatus {
     relatedPersonId: string;
     state: 'pending' | 'accepted' | 'closed' | 'ended' | 'unavailable';
+    invitation?: PendingInvitation;
     canAccept: boolean;
 }
 
@@ -268,8 +269,10 @@ export const useRelatedPersonService = () => {
     }, [get]);
 
     // What one invitation stands at now: read after an answer was lost, a reopened banner or a wait that ran out.
-    const readInvitationStatus = useCallback(async (id: string, transport?: SaveTransport): Promise<InvitationStatus> => {
-        return get<InvitationStatus>(`${API_URL}/RelatedPerson/my-pending-invitations?invitation=${encodeURIComponent(id)}`, { ...transport });
+    const readInvitationStatus = useCallback(async (id: string, transport?: SaveTransport, view?: 'details'): Promise<InvitationStatus> => {
+        const query = new URLSearchParams({ invitation: id });
+        if (view) query.set('view', view);
+        return get<InvitationStatus>(`${API_URL}/RelatedPerson/my-pending-invitations?${query}`, { ...transport });
     }, [get]);
 
     // Activates a pending caregiver link the caller was invited onto. Only the invitee (the caller,

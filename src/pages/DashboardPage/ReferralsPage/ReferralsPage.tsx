@@ -30,11 +30,13 @@ import MatchReferralToPatientDialog from "./MatchReferralToPatientDialog.tsx";
 import { describeDrill, matchesDrill, referralDrillFrom } from "./referralDrill";
 import { useReferralWorkbenchService } from "../../../services/ReferralWorkbenchService.tsx";
 import { useRecordsIntakeService } from "../../../services/RecordsIntakeService.tsx";
+import { useWebSocketServiceContext } from "../../../services/WebSocketService.tsx";
 import { actionAttempt, type ActionAttempt, type ReferralRequestScope } from "../../../utils/referralRequestScope";
 import { useSaveScope, type SaveOperation } from "../../../utils/saveOperation";
 import { viewerEpoch } from "../../../utils/writeThroughHold";
 import { useClaimedReferralArrival } from "../../../hooks/useClaimedReferralArrival.ts";
 import { useQueueCatchUpOnReturn } from "../../../hooks/useQueueCatchUpOnReturn.ts";
+import { useSenderReferralCatchUp } from "../../../hooks/useSenderReferralCatchUp.ts";
 import { openReferralClaimHints, type ReferralClaimHint } from "../../../utils/referralClaimHint";
 import "./referralsQueue.css";
 
@@ -352,6 +354,7 @@ const Column = ({
 
 /** How long a dialog may stay open before it is retired; a write inside it still has its own deadline. */
 const OPENING_LIFETIME_MS = 8 * 60 * 60 * 1000;
+const REFERRAL_QUEUE_UPDATED = "com.akashichealthrecords.fhir.referralqueue.updated";
 
 type DialogKind = "work" | "log" | "claim" | "contact" | "match" | "withdraw";
 
@@ -375,6 +378,7 @@ interface Openings {
 const ReferralsPage = () => {
   const { currentOrganization } = useAuthServiceContext();
   const { classifyFax } = useRecordsIntakeService();
+  const { subscribe, unsubscribe, isConnected } = useWebSocketServiceContext();
   // The server's answer to who works referrals: the front desk, clinicians, admins and the referral coordinator.
   // `undefined` is not known yet, and the server still refuses anyone else. An answer about another practice is
   // not one about this practice, so it reads as not known until this practice's arrives.
@@ -383,7 +387,7 @@ const ReferralsPage = () => {
   const mayCall = (method: string, path: string) => (capabilityHere ? capability.mayCall(method, path) : undefined);
   const may = (method: string, path: string) => mayCall(method, path) !== false;
   const deniedByCapability = mayCall("GET", "/referral/queue") === false;
-  const { rows, loading, error, truncated, refused, reload, refreshQuietly } = useReferralQueue(currentOrganization?.id, !deniedByCapability);
+  const { rows, loading, error, truncated, refused, reload, refreshQuietly, readPlaced } = useReferralQueue(currentOrganization?.id, !deniedByCapability);
   // The server refusing the read is the answer, whatever the capability snapshot still says.
   const denied = deniedByCapability || refused;
 
@@ -453,6 +457,10 @@ const ReferralsPage = () => {
     return opening && allowed[kind] && !denied && opening.life.belongs() ? opening : undefined;
   };
   const work = shown("work");
+  const workRow = work && rows.find((row) =>
+    row.orderId === work.value.orderId && row.taskId === work.value.taskId &&
+    row.loggedReferralId === work.value.loggedReferralId && directionOf(row, currentOrganization?.id) === "outbound",
+  );
   const logging = shown("log");
   const claiming = shown("claim");
   const chasing = shown("contact");
@@ -494,6 +502,30 @@ const ReferralsPage = () => {
     waiting: arrival.waiting.length > 0 || matchArrival.waiting.length > 0,
     onCheck: rereadPending,
   });
+  const hasPendingOutbound = rows.some((row) => row.orderId && !row.withdrawal
+    && (row.state === "sent" || row.state === "delivered")
+    && directionOf(row, currentOrganization?.id) === "outbound");
+  const catchUpSender = useSenderReferralCatchUp(arrivalScope, hasPendingOutbound, refreshQuietly);
+  const wasConnected = useRef(isConnected);
+  useEffect(() => {
+    const reconnected = isConnected && !wasConnected.current;
+    wasConnected.current = isConnected;
+    if (reconnected) catchUpSender();
+  }, [catchUpSender, isConnected]);
+  useEffect(() => {
+    const organizationId = currentOrganization?.id;
+    if (!arrivalScope || !organizationId) return;
+    const viewer = viewerEpoch();
+    const refreshOnNotice = (event: { data?: { organizationId?: unknown; change?: unknown; taskId?: unknown } } | undefined) => {
+      if (event?.data?.organizationId !== organizationId || viewerEpoch() !== viewer) return;
+      const { change, taskId } = event.data;
+      if (change === "placed" && typeof taskId === "string") void readPlaced(taskId, organizationId);
+      if (change === undefined || change === "placed") catchUpSender(change === "placed");
+    };
+    subscribe(REFERRAL_QUEUE_UPDATED, refreshOnNotice);
+    return () => unsubscribe(REFERRAL_QUEUE_UPDATED, refreshOnNotice);
+  }, [arrivalScope, catchUpSender, currentOrganization?.id, readPlaced, subscribe, unsubscribe]);
+
   const { redeliverReferral } = useReferralWorkbenchService();
   // Re-read whatever the retry answered: the server wrote the outcome onto the order, and the queue is
   // the only honest account of it. A refusal is thrown back to the row, which says so beside its Retry.
@@ -737,7 +769,7 @@ const ReferralsPage = () => {
 
       <ReferralWorkbenchDialog
         key={work?.id ?? "work"}
-        row={work?.value ?? null}
+        row={workRow ?? null}
         may={workbenchWrites}
         scope={work?.scope}
         onOpenChange={(next) => { if (!next) close("work", work); }}

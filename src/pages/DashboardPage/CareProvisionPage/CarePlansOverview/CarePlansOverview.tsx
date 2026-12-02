@@ -170,7 +170,7 @@ const CarePlansOverview = () => {
         <h1 className="ahr-view-title">{PATIENT_PAGE_LABELS["care-plans"]}</h1>
         <div className="ak-section-head ak-cp__h3">
           <h2 className="ak-section-title">{subject ? `Plans for ${subject}` : "Your plans"}</h2>
-          <span className="ak-section-head__count">{plansSummary(active)}</span>
+          {active.length > 0 && <span className="ak-section-head__count">{plansSummary(active)}</span>}
         </div>
 
         <RecordPracticeNote view={practiceView} />
@@ -238,8 +238,8 @@ const CarePlansOverview = () => {
               size="compact"
               icon={ClipboardList}
               className="ak-cp__none"
-              title="No clinical care team yet"
-              description={subject ? `The practice will list the people who care for ${subject} here.` : "Your practice will add the people involved in your care here."}
+              title="No clinical care team recorded here"
+              description={subject ? `The practice will list the people who care for ${subject} here.` : "You can find your clinicians under My practices."}
             />
           )}
         </div>

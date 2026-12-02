@@ -25,6 +25,7 @@ import { applyArchive, isArchived, type ArchiveReason } from '../utils/archivedR
 import { statusLabel } from '../utils/fhirStatusVocabulary';
 import { fetchAllPagesAsBundle } from '../utils/fetchAllPagesAsBundle';
 import { searchPageSize } from '../utils/pageSizeOverride';
+import { referenceTarget } from '../utils/referenceTarget';
 import { useCacheOwner } from '../utils/cacheOwner';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
 import type { SaveTransport } from '../utils/saveOperation';
@@ -82,16 +83,22 @@ export const useClinicalImpressionService = () => {
         }
     }, [patientState, cacheOwner.release]);
 
-    const fetchClinicalImpressions = useCallback(async (patient: Patient, options?: ReadOptions & Partial<SaveTransport>): Promise<Bundle<ClinicalImpression>> => {
+    const fetchClinicalImpressions = useCallback(async (
+        patient: Patient,
+        options?: ReadOptions & Partial<SaveTransport> & Pick<RequestInit, 'cache'>,
+        visitId?: string,
+    ): Promise<Bundle<ClinicalImpression>> => {
         return overlayHeldBundle('ClinicalImpression', await fetchAllPagesAsBundle<ClinicalImpression>((pageParam) => {
             let params = new URLSearchParams();
 
             params.append('_count', searchPageSize('100'));
             params.append('subject', patient.id as string);
+            if (visitId) params.append('encounter', `Encounter/${visitId}`);
             if (pageParam) params.set('page', pageParam);
 
             return get<Bundle<ClinicalImpression>>(`${API_URL}/ClinicalImpression?${params.toString()}`, options);
-        }), (resource) => refersToPatient(resource, patient.id)) as Bundle<ClinicalImpression>;
+        }), (resource) => refersToPatient(resource, patient.id)
+            && (!visitId || referenceTarget(resource.encounter?.reference, 'Encounter')?.id === visitId)) as Bundle<ClinicalImpression>;
     }, [get]);
 
     const fetchClinicalImpressionsWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<ClinicalImpression>> => {

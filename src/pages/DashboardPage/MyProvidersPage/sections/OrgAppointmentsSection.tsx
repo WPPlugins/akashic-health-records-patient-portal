@@ -11,6 +11,9 @@ import { SectionReadNotice } from "./SectionReadNotice.tsx";
 import { formatShortDate, formatTimeOfDay } from "../../../../utils/dateUtils.ts";
 import { AWAITING_PRACTICE_LABEL, isAwaitingPractice } from "../../../../utils/appointmentAwaitingPractice.ts";
 import { DECLINED_BY_PRACTICE_LABEL, wasDeclinedByPractice } from "../../../../utils/appointmentCancellation.ts";
+import { reconcileAppointmentRows } from "../../../../utils/writeThroughHold";
+import { appointmentInQuery } from "../../../../utils/appointmentHoldScope";
+import { isCutoffBound } from "../../../../utils/searchTruncation";
 
 export const OrgAppointmentsSection = ({ orgId, organizationName, readAgain = 0 }: {
   orgId: string;
@@ -42,9 +45,12 @@ export const OrgAppointmentsSection = ({ orgId, organizationName, readAgain = 0 
     fetchAppointments(patientState, undefined, undefined, orgId)
       .then(b => {
         if (cancelled) return;
-        const read = (b.entry ?? []).map(e => e.resource as Appointment);
-        const missing = bookedHere?.id && !read.some(a => a.id === bookedHere.id);
-        setCats(categorizePatientAppointments(missing ? [...read, bookedHere] : read));
+        const read = (b.entry ?? []).flatMap(e => e.resource ? [e.resource] : []);
+        const cutoff = isCutoffBound(b);
+        const missing = !cutoff && bookedHere?.id && !read.some(a => a.id === bookedHere.id);
+        const current = reconcileAppointmentRows(missing ? [...read, bookedHere] : read,
+          (appointment) => appointmentInQuery(appointment, { patientId: patientState.id, organizationId: orgId }), cutoff);
+        setCats(categorizePatientAppointments(current));
       })
       .catch(readError => { if (!cancelled) setFailure(sectionReadFailure(readError)); })
       .finally(() => { if (!cancelled) setLoading(false); });

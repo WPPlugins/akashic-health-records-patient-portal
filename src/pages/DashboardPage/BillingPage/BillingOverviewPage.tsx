@@ -186,7 +186,7 @@ const BillingOverviewPage = () => {
                     <div className="billing-overview-stats">
                         <StatCard label="Draft" value={draftCount} onClick={() => navigate('/dashboard/billing/invoices?filter=draft')} />
                         <StatCard label="Sent" value={owed.sent} onClick={() => navigate('/dashboard/billing/invoices?filter=sent')} />
-                        <StatCard label="Past due" value={owed.pastDue} accent onClick={() => navigate('/dashboard/billing/invoices?filter=past-due')} />
+                        <StatCard label="Past due (of sent)" value={owed.pastDue} accent onClick={() => navigate('/dashboard/billing/invoices?filter=past-due')} />
                         <StatCard label="Paid" value={paidCount} onClick={() => navigate('/dashboard/billing/invoices?filter=paid')} />
                     </div>
 
@@ -246,7 +246,7 @@ const BillingOverviewPage = () => {
                         <section className="ak-card ak-card--panel flex flex-col gap-2 lg:col-span-1">
                             <div className="ak-card__header border-b">
                                 <h3 className="ak-card__title">Total outstanding</h3>
-                                <p className="ak-card__description">Unpaid sent invoices.</p>
+                                <p className="ak-card__description">Money still due on sent invoices.</p>
                             </div>
                             <div>
                                 <div className="ak-row">
@@ -256,7 +256,7 @@ const BillingOverviewPage = () => {
                                     </span>
                                 </div>
                                 <div className="ak-row">
-                                    <span className="ak-row__detail">Past due</span>
+                                    <span className="ak-row__detail">Of those, past due</span>
                                     <span className={`ak-row__state${(owed.pastDue ?? 0) > 0 ? ' ak-row__state--bad' : ''}`}>
                                         {owed.pastDue === null ? 'Could not load' : owed.pastDue}
                                     </span>

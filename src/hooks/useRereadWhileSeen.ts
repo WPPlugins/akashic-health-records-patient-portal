@@ -15,7 +15,11 @@ export const REREAD_WHILE_SEEN_MS = 30_000;
  * read). Nothing while hidden; a page seen again reads once, however many events say so. Its read is aborted
  * when the page goes.
  */
-export const useRereadWhileSeen = (enabled: boolean, reread: (signal: AbortSignal) => Promise<unknown>): void => {
+export const useRereadWhileSeen = (
+    enabled: boolean,
+    reread: (signal: AbortSignal) => Promise<unknown>,
+    intervalMs = REREAD_WHILE_SEEN_MS,
+): void => {
     const rereadRef = useRef(reread);
     rereadRef.current = reread;
 
@@ -44,7 +48,7 @@ export const useRereadWhileSeen = (enabled: boolean, reread: (signal: AbortSigna
             if (document.visibilityState === 'hidden') { wasHidden = true; return; }
             run();
         };
-        const timer = window.setInterval(tick, REREAD_WHILE_SEEN_MS);
+        const timer = window.setInterval(tick, intervalMs);
         document.addEventListener('visibilitychange', onSeen);
         window.addEventListener('focus', onSeen);
         return () => {
@@ -54,5 +58,5 @@ export const useRereadWhileSeen = (enabled: boolean, reread: (signal: AbortSigna
             inFlight?.abort();
             inFlight = null;
         };
-    }, [enabled]);
+    }, [enabled, intervalMs]);
 };

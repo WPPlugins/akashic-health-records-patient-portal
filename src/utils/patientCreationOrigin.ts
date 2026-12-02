@@ -41,6 +41,9 @@ const methodOf = (provenance: Provenance): PatientCreationMethod | undefined =>
         .find((coding) => coding.system === PATIENT_CREATION_METHOD_SYSTEM)
         ?.code as PatientCreationMethod | undefined;
 
+export const hasCreationMethod = (provenance: Provenance): boolean =>
+    provenance.resourceType === 'Provenance' && isCreation(provenance) && methodOf(provenance) !== undefined;
+
 /**
  * The one Provenance that says how this record came to exist.
  *
@@ -49,7 +52,7 @@ const methodOf = (provenance: Provenance): PatientCreationMethod | undefined =>
  * describing an edit as the origin the first time history was returned in a different order.
  */
 export function findCreationProvenance(provenances: Provenance[]): Provenance | undefined {
-    return provenances.filter(isCreation).find((provenance) => methodOf(provenance) !== undefined)
+    return provenances.find(hasCreationMethod)
         ?? provenances.find(isCreation);
 }
 

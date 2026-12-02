@@ -134,8 +134,8 @@ const DetectedIssues = () => {
                 /* - without this the empty message is a claim about the patient's
  record made before the server was ever asked. */
                 attempted={attempted}
-                resourceLabel={isPatientOrProxy ? "warnings" : "clinical alerts"}
-                emptyMessage={isPatientOrProxy ? "No warnings recorded." : "No clinical alerts found."}
+                resourceLabel={isPatientOrProxy ? "health alerts" : "clinical alerts"}
+                emptyMessage={isPatientOrProxy ? "No health alerts recorded." : "No clinical alerts found."}
                 onDismissError={clearError}
             />
 

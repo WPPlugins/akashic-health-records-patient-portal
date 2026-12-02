@@ -1,4 +1,3 @@
-import { StaffSandboxModeSetting } from '../../../components/SandboxMode/StaffSandboxModeSetting';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invitationOutcomeNotice, type InvitationResult } from "../../../utils/staff/invitationOutcome";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -110,7 +109,7 @@ const UsersPage = () => {
   }, []);
   const { userRole, USER_ROLES, getCognitoGroup, wpOrganization, currentUser } = useAuthServiceContext();
   const { canManage } = useStaffPermissionServiceContext();
-  const { loading, error, practitionersList, loadPractitioners } = useFhirPractitioners();
+  const { loading, error, practitionersList, readCurrentPractitioners, loadPractitioners } = useFhirPractitioners();
   const { locationsList } = useFhirLocations();
   const { schedulesList, schedulesBundle, restricted: schedulesRestricted, error: schedulesError, loading: schedulesLoading } = useFhirSchedules();
   // Only the practice's whole schedule list can say where someone without a role location works.
@@ -143,7 +142,7 @@ const UsersPage = () => {
   const [inviting, setInviting] = useState(false);
   const [clinicianSetup, setClinicianSetup] = useState(false);
   const [inviteMode, setInviteMode] = useState<"invite" | "self">("invite");
-  const [selfTitle, setSelfTitle] = useState("Make myself the first clinician");
+  const [selfTitle, setSelfTitle] = useState("Make myself a clinician");
   const onInviteModeChange = useCallback((mode: "invite" | "self", selfLabel: string) => {
     setInviteMode(mode);
     setSelfTitle(selfLabel);
@@ -580,7 +579,7 @@ const UsersPage = () => {
                 {clinicianSetup && <SheetDescription className="ak-overlay__description">Seat assigned</SheetDescription>}
               </SheetHeader>
               <div className="ak-overlay__body flex-1">
-                {inviting && <FirstClinicianPanel startWithInvitation showReadiness={false} onInvitationsChange={reloadInvitations} onSetupChange={setClinicianSetup} onModeChange={onInviteModeChange} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} onDirtyChange={inviteDirty.report} />}
+                {inviting && <FirstClinicianPanel startWithInvitation showReadiness={false} readCurrentPractitioners={readCurrentPractitioners} onInvitationsChange={reloadInvitations} onSetupChange={setClinicianSetup} onModeChange={onInviteModeChange} signedInName={currentUser?.fhir?.name ? formatFhirHumanName(currentUser.fhir.name) : null} onDirtyChange={inviteDirty.report} />}
               </div>
               <OverlayFooter />
               </OverlayFooterHost>
@@ -630,15 +629,20 @@ const UsersPage = () => {
           </p>
           {!isPatient && (practitionersList.length > 0 || invitations.length > 0) && (
             <div className="staff-directory-filters">
-              <Label className="staff-directory-filter">
-                Search staff
+              <div className="staff-directory-filter">
+                <Label htmlFor="staff-filter-search">Search staff</Label>
                 <input
+                  id="staff-filter-search"
                   type="text"
+                  aria-describedby="staff-filter-search-help"
                   value={nameQuery}
                   onChange={(event) => setNameQuery(event.target.value)}
                   placeholder={canSearchLoginEmail ? "Name or login email" : "Name"}
                 />
-              </Label>
+                <p id="staff-filter-search-help" className="ak-field-help">
+                  {canSearchLoginEmail ? "Search by name or login email." : "Search by name."}
+                </p>
+              </div>
               <div className="staff-directory-filter">
               <Label htmlFor="staff-filter-status">Status</Label>
               <Select
@@ -934,7 +938,6 @@ const UsersPage = () => {
                         </div>
                       </div>
                       <div className="staff-directory-facts">
-                        <StaffSandboxModeSetting compact roles={practitionerWithRoles.roles} practitionerId={practitionerWithRoles.practitioner.id ?? ''} />
                         {(() => {
                           const statusId = `staff-row-${practitionerWithRoles.practitioner.id}-status`;
                           if (!isActive) return (

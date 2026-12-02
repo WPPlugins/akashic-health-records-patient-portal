@@ -3,6 +3,7 @@ import { TextControl } from "../../../components/ui/text-control";
 import { Modal } from '../../../components/ui/wp-modal-shim';
 import { HealthcareService } from 'fhir/r4';
 import { Stethoscope } from 'lucide-react';
+import { minimumSearchHint } from '../../../utils/searchQuery';
 
 // Full, searchable list of the org's services in a modal (replaces the old heavy "View all" services page,
 // which still carried location/availability/contact fields we retired in the consolidation work).
@@ -28,10 +29,13 @@ const ServicesListModal = ({ services, onSelect, onRequestClose }: ServicesListM
         <Modal title="Services" onRequestClose={onRequestClose} size="medium">
             <TextControl
                 label="Search services"
-                placeholder="Type at least 3 characters — e.g. “con” for Consultation"
+                placeholder="e.g. Consultation"
                 value={query}
                 onChange={setQuery}
             />
+            {query.trim().length < MIN_FILTER_CHARS && (
+                <p className="ak-field-help" role="status">{minimumSearchHint(MIN_FILTER_CHARS, 'letters')}</p>
+            )}
 
             <div className="mt-4 max-h-96 overflow-y-auto rounded-md border">
                 {filtered.length === 0 ? (

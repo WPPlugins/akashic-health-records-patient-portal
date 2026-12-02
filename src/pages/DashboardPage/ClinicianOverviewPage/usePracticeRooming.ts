@@ -9,7 +9,7 @@ import { readPhysicalRooming, usesPhysicalRooming } from '../../../utils/practic
 export const usePracticeRoomingAnswer = (): boolean | undefined => usePracticeRoomingRead().answer;
 
 /** The answer, and whether reading the rooms failed, so a waiting label can stop waiting and offer a retry. */
-export const usePracticeRoomingRead = (): { answer: boolean | undefined; failed: boolean; retry: () => void } => {
+export const usePracticeRoomingRead = () => {
   const { wpOrganization } = useAuthServiceContext();
   const { locationsBundle, locationsList, loading, error, loadLocations } = useFhirLocations();
   const organization = wpOrganization?.current;
@@ -18,6 +18,7 @@ export const usePracticeRoomingRead = (): { answer: boolean | undefined; failed:
     : usesPhysicalRooming(organization, locationsList ?? []);
   return {
     answer,
+    locationsList,
     failed: answer === undefined && Boolean(error) && !loading,
     retry: () => void loadLocations(true),
   };

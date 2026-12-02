@@ -1,4 +1,5 @@
 import type { Appointment } from "fhir/r4";
+import { VIDEO_VISIT_LABEL } from "./appointmentLocation";
 
 /**
  * WHAT AN APPOINTMENT IS FOR, on every surface that shows a row for one.
@@ -86,7 +87,8 @@ export const describeAppointmentSubject = (appointment: Appointment): Appointmen
 };
 
 /** The one line a row shows: the service, with a non-routine type marked beside it. */
-export const appointmentSubjectLine = (appointment: Appointment): string => {
+export const appointmentSubjectLine = (appointment: Appointment, { deskVideo = false } = {}): string => {
     const { label, notableType } = describeAppointmentSubject(appointment);
-    return notableType ? `${label} · ${notableType}` : label;
+    const subject = notableType ? `${label} · ${notableType}` : label;
+    return deskVideo && subject.toLowerCase() === "office visit" ? VIDEO_VISIT_LABEL : subject;
 };

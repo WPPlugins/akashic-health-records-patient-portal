@@ -60,7 +60,7 @@ const BodyStructures = ({ elevated = false }: { elevated?: boolean }) => {
  record made before the server was ever asked. */
                     attempted={attempted}
                     resourceLabel={viewerIsPatient ? "body areas" : "body structures"}
-                    emptyMessage={viewerIsPatient ? "No body areas recorded here yet." : "No body structures found."}
+                    emptyMessage={viewerIsPatient ? "No body areas have been recorded." : "No body structures found."}
                     onDismissError={clearError}
                 />
 

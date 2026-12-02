@@ -19,8 +19,8 @@ const CATEGORY_WORDS: Record<string, string> = {
   procedure: "procedure results", survey: "surveys", therapy: "therapy", activity: "activity",
   "problem-list-item": "problem list", "encounter-diagnosis": "visit diagnoses",
 };
-export const categoryWords = (categories: readonly string[]): string =>
-  "only " + categories.map((code) => CATEGORY_WORDS[code] ?? code.replace(/-/g, " ")).join(", ");
+export const categoryWords = (categories: readonly string[], labels?: Readonly<Record<string, string>>): string =>
+  "only " + categories.map((code) => labels?.[code] ?? CATEGORY_WORDS[code] ?? code.replace(/-/g, " ")).join(", ");
 
 /** A kind a retrieval may read, with the categories it is limited to when the grant names them. */
 export const retrievableWords = (type: RetrievableType, scopes: readonly string[]): string => {

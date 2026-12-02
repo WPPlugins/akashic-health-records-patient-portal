@@ -2,7 +2,6 @@ import { useMemo, useState, type ReactNode } from 'react';
 import type { Condition, DiagnosticReport, Encounter, EpisodeOfCare, MedicationRequest, Observation } from 'fhir/r4';
 import { TriangleAlert } from 'lucide-react';
 
-import { useFhirConditions } from '../../../hooks/useFhirConditions';
 import { buildRecordEvents, usePatientRecordStream } from '../../../hooks/usePatientRecordStream';
 import type { SnapshotTypeResult } from '../../../hooks/usePatientSnapshot';
 import { isArchived } from '../../../utils/archivedResource';
@@ -269,12 +268,13 @@ export const EncounterChartPanel = ({ caption }: { caption?: ReactNode } = {}) =
     // The open visit's standing, read once: the problem list answers to it, and so do its words.
     const { active: standingFor } = useActiveEncounterContext();
     const { standing: recordStanding } = useRecordAccessStanding({ patientId: standingFor?.item.patientId, enabled: Boolean(standingFor?.item.patientId) });
+    const { events, showPractice, loading: streamLoading, error: streamError, partialError: streamPartialError, conditionRead } =
+        usePatientRecordStream(recordStanding);
     const {
         conditionsList, loading: conditionsLoading, error: conditionsError, answered: conditionsAnswered,
         refused: conditionsRefused, failureIsThisPatients, loadConditions, incomplete: conditionsIncomplete,
         freshness: conditionsFreshness,
-    } = useFhirConditions({ standing: recordStanding });
-    const { events, showPractice, loading: streamLoading, error: streamError, partialError: streamPartialError } = usePatientRecordStream();
+    } = conditionRead;
 
     /**
  * WHOSE CONDITIONS ARE THESE? A RENDER-TIME IDENTITY GATE, and it is not optional here.

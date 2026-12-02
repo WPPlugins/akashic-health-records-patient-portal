@@ -236,7 +236,7 @@ const SubscriptionPage: React.FC = () => {
         wanted: isAdminViewer && billingChecked && billingMode === 'free_basic',
         owner: billingOwner.generation,
         ownerIsLive,
-        check: (signal) => checkFounding((url, data) => post(url, data, { organizationId: billingOwner.practiceId ?? undefined, signal })),
+        check: (signal) => checkFounding((url) => get(url, { organizationId: billingOwner.practiceId ?? undefined, signal, cache: 'no-store' })),
     });
     const foundingStanding = foundingCheck.state;
     const confirmingPurchase = purchaseNeedsConfirmation(foundingCheck, recovery.phase);

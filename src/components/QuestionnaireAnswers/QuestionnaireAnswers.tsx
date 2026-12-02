@@ -5,6 +5,7 @@ interface QuestionnaireAnswersProps {
     response: QuestionnaireResponse | undefined;
     /** The deck's own words for SENT answers. Overridable so a staff surface can say whose answers these are. */
     heading?: string;
+    emptyMessage?: string;
     /** The previous sent version, when these answers were amended. */
     previous?: QuestionnaireResponse;
     /** When the amendment was made, for the "changed <date>" half of the line. */
@@ -41,6 +42,7 @@ interface QuestionnaireAnswersProps {
 export const QuestionnaireAnswers = ({
     response,
     heading = 'What you sent',
+    emptyMessage,
     previous,
     changedOn,
     previousOn,
@@ -52,7 +54,7 @@ export const QuestionnaireAnswers = ({
     // Nothing was answered. Silence is right: the surfaces that mount this already say what the task is
     // and what state it is in, and an empty "What you sent" heading would assert that the patient sent
     // nothing when the likelier truth is that this response is not the one being read.
-    if (!answers.length) return null;
+    if (!answers.length) return emptyMessage ? <p>{emptyMessage}</p> : null;
 
     return (
         <div className="grid border-t border-accent" data-testid="questionnaire-answers">
@@ -63,7 +65,7 @@ export const QuestionnaireAnswers = ({
             {answers.map(({ linkId, question, answer, was, changed }) => (
                 <div key={linkId} className="grid gap-px border-b border-accent py-2" data-testid="answer-row">
                     <span className="text-xs leading-snug text-secondary">{question}</span>
-                    <span className={`text-sm leading-snug${answer === undefined ? ' text-secondary' : ''}`}>
+                    <span className={`whitespace-pre-wrap break-words text-sm leading-snug${answer === undefined ? ' text-secondary' : ''}`}>
                         {answer ?? 'No answer'}
                     </span>
 

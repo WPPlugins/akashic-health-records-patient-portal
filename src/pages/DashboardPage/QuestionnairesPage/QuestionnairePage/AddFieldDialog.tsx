@@ -36,6 +36,9 @@ const typeLabel = (type: string) => ANSWER_TYPE_LABELS[type] ?? type;
 const hasLibraryChoices = (item: ExtendedQuestionnaireItem) =>
     Boolean(item.answerOption?.length || item.answerValueSet);
 
+const libraryQuestionName = (item: ExtendedQuestionnaireItem) =>
+    standardQuestionLabel(item.code?.[0]?.display || item.text || '');
+
 const answerLabel = (value: unknown): string => {
     if (!value || typeof value !== 'object') return String(value ?? '');
     const { display, code, score } = value as { display?: string; code?: string; score?: number | string | null };
@@ -98,18 +101,25 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
     };
 
     const replacesFieldLabel = (item: ExtendedQuestionnaireItem) =>
-        draftLabel !== '' && hasLibraryChoices(item) && draftLabel !== item.text?.trim();
+        draftLabel !== '' && hasLibraryChoices(item) && draftLabel !== libraryQuestionName(item).trim();
+
+    const labelAfterImport = (item: ExtendedQuestionnaireItem) =>
+        draftLabel && !hasLibraryChoices(item) ? draftLabel : libraryQuestionName(item);
+    const reviewedName = reviewing ? libraryQuestionName(reviewing.item) : '';
+    const importedLabel = reviewing ? labelAfterImport(reviewing.item) : undefined;
 
     const importStandardQuestion = (selection: LoincSelection) => {
         const item = selection.item;
         onImport({
             ...selection,
-            item: draftLabel ? {
+            item: {
                 ...item,
-                text: hasLibraryChoices(item) ? item.text : draftLabel,
-                required,
-                ...(help.trim() ? { help: help.trim() } : {}),
-            } : item,
+                text: labelAfterImport(item),
+                ...(draftLabel ? {
+                    required,
+                    ...(help.trim() ? { help: help.trim() } : {}),
+                } : {}),
+            },
         }, true);
     };
 
@@ -128,7 +138,7 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
     };
 
     const keepFieldType = (selection: LoincSelection) => {
-        if (!label.trim()) setLabel(selection.item.text ?? '');
+        if (!label.trim()) setLabel(libraryQuestionName(selection.item));
         setCode(selection.item.code?.[0]);
         setReviewing(null);
         setStep('basics');
@@ -236,7 +246,10 @@ const AddFieldDialog = ({ formTitle, clinical = false, destination, itemControls
                         <p className="ak-section-title">
                             {changesType ? `Change ${currentTypeLabel} to ${typeLabel(reviewing.item.type)}?` : 'Use this library question?'}
                         </p>
-                        <p className="ak-body">{standardQuestionLabel(reviewing.item.text ?? '')}</p>
+                        <p className="ak-body">{reviewedName}</p>
+                        {importedLabel && importedLabel !== reviewedName && (
+                            <p className="ak-field-help">Field label after import will be “{importedLabel}”.</p>
+                        )}
                         {replacesFieldLabel(reviewing.item) && (
                             <p className="ak-field-help">Using this question replaces your field label and adds the library’s answer choices.</p>
                         )}

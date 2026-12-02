@@ -1,9 +1,9 @@
-import { useCallback, createContext, useContext, ReactNode } from 'react';
+import { useCallback, createContext, useContext, useEffect, useRef, useState, ReactNode } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import { buildProofingReturnUrl } from '../utils/proofingFlow';
-import { paymentReturnSubject, retainPaymentReturn } from '../utils/paymentReturnSession';
-import { useAuthServiceContext } from './AuthService.tsx';
+import { onViewerChange, viewerEpoch } from '../utils/writeThroughHold';
+import { verifyIdentityInPlace } from '../utils/verifyIdentityInPlace';
 
 // Phase 2 (full-proxy identity-proofing hard-gate), client Task 6 - the CLIENT half of Stripe
 // Identity verification. A related person (or a patient acting for themselves) starts document
@@ -21,42 +21,57 @@ export type ProofingStatusResponse = {
 
 export const useProofingService = () => {
     const { get, post } = useHttpService();
-    const { credentialEpoch, actingAs } = useAuthServiceContext();
+    const [lastResult, setLastResult] = useState<ProofingStatusValue>();
+    const inFlight = useRef(false);
+    const mounted = useRef(false);
 
-    // POST {fhirIdentityApi}/proofing/session {returnUrl} -> {url, sessionId}. The server derives
-    // personKey from the caller's auth context (never a body param), but DOES need a same-origin
-    // `returnUrl` to send Stripe Identity back to - built here the same way InvoiceDetail.tsx builds
-    // successUrl/cancelUrl for payment checkout (utils/paymentFlow.ts buildCheckoutUrls: current
-    // origin + pathname + hash, since the app is a HashRouter SPA and dropping the hash would land
-    // the returning caller on the default route instead of wherever they started verification from),
-    // with the `proofing_return=1` marker useProofingReturn watches for appended
-    // (utils/proofingFlow.ts buildProofingReturnUrl). The server validates the host against the same
-    // open-redirect allow-list as checkout and falls back to its own fixed constant on a bad/missing
-    // host - this call never assumes its own URL was accepted. Redirects the browser to Stripe's
-    // hosted verification page on success; mirrors lib/billingCheckout.ts startAddOnCheckout. Left to
-    // throw (not swallowed into a discriminated result like PaymentService.createCheckout) so a
-    // verify-now caller can show its own inline error state; Task 7's banner is the first consumer.
+    useEffect(() => {
+        mounted.current = true;
+        const unsubscribe = onViewerChange(() => setLastResult(undefined));
+        return () => {
+            mounted.current = false;
+            unsubscribe();
+        };
+    }, []);
+
+    const getProofingStatus = useCallback((): Promise<ProofingStatusResponse> =>
+        get<ProofingStatusResponse>(API_URL + '/proofing/status', { bypassActingAs: true }), [get]);
+
     const startVerification = useCallback(async (): Promise<void> => {
-        const returnUrl = buildProofingReturnUrl(
-            window.location.origin,
-            window.location.pathname + window.location.search,
-            window.location.hash,
-        );
-        const response = await post<{ url: string; sessionId: string }>(`${API_URL}/proofing/session`, {
-            returnUrl,
-        });
-        retainPaymentReturn(returnUrl, credentialEpoch, paymentReturnSubject(actingAs?.relatedPersonId));
-        window.location.href = response.url;
-    }, [post, credentialEpoch, actingAs?.relatedPersonId]);
+        if (inFlight.current) return;
+        const owner = viewerEpoch();
+        const isCurrent = () => mounted.current && owner === viewerEpoch();
+        inFlight.current = true;
+        setLastResult(undefined);
+        try {
+            const returnUrl = buildProofingReturnUrl(
+                window.location.origin,
+                window.location.pathname + window.location.search,
+                window.location.hash,
+            );
+            const submitted = await verifyIdentityInPlace(() => post<{ clientSecret: string }>(
+                API_URL + '/proofing/session', { returnUrl, presentation: 'modal' }, { bypassActingAs: true },
+            ), isCurrent);
 
-    // GET {fhirIdentityApi}/proofing/status -> {status}. Self-scoped poll of the CALLER's own
-    // identity-proofing status; always 200 (server resolves an unrecognized/legacy caller or a
-    // missing record to `'none'` rather than throwing) - see infra Proofing/status.ts.
-    const getProofingStatus = useCallback(async (): Promise<ProofingStatusResponse> => {
-        return get<ProofingStatusResponse>(`${API_URL}/proofing/status`);
-    }, [get]);
+            // The provider result tells us a document was submitted. Only server proof can grant access.
+            for (let attempt = 0; isCurrent() && attempt < (submitted ? 6 : 1); attempt++) {
+                const result = await getProofingStatus().catch(() => undefined);
+                if (!isCurrent()) return;
+                if (result) {
+                    setLastResult(result.status);
+                    if (result.status === 'verified' || result.status === 'failed' || result.status === 'expired') return;
+                }
+                if (submitted && attempt < 5) {
+                    await new Promise<void>((resolve) => window.setTimeout(resolve, 1500));
+                }
+            }
+            if (isCurrent() && !submitted) throw new Error('Your identity check did not finish. Try again.');
+        } finally {
+            inFlight.current = false;
+        }
+    }, [post, getProofingStatus]);
 
-    return { startVerification, getProofingStatus };
+    return { startVerification, getProofingStatus, lastResult };
 };
 
 const ProofingServiceContext = createContext<ReturnType<typeof useProofingService> | undefined>(undefined);

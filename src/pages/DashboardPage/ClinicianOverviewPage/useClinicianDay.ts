@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Appointment, Encounter } from 'fhir/r4';
+import type { Appointment, Bundle, Encounter } from 'fhir/r4';
 import { useAuthServiceContext } from '../../../services/AuthService';
 import { useAppointmentServiceContext } from '../../../services/AppointmentService';
 import { useEncounterServiceContext, type ReadInitiator } from '../../../services/EncounterService';
@@ -11,7 +11,10 @@ import { rememberVisitRecords } from '../../../utils/knownVisitRecords';
 import { describeFetchFailure, isRefusedRead, isRetryableFailure } from '../../../utils/fetchFailureMessage';
 import { applyById, encounterBelongsToDay, keepsKnownBooking, withLaterWrites, DAY_FALLBACK_READ_MS, type DayEvent, type DayBooking } from '../../../utils/liveDayEvents';
 import { useLiveDayEvents } from '../../../hooks/useLiveDayEvents';
-import { asSearched, laterThan, newestById } from '../../../utils/writeThroughHold';
+import { asSearched, holdAppointmentBroadcast, laterThan, markSearchStarted, newestById, overlayHeldBundle, reconcileAppointmentRows, searchStartedOf } from '../../../utils/writeThroughHold';
+import { isSearchTruncated } from '../../../utils/fetchAllPagesAsBundle';
+import { isAsOfIncomplete, isCutoffBound } from '../../../utils/searchTruncation';
+import { mayMissRecentWrite } from '../../../utils/recentWritesUnresolved';
 import {
   buildQueue, encounterAppointmentIds, practitionerReferenceSet,
   appointmentMatchesPractitioner, appointmentAtLocations, checkInsToRead,
@@ -56,6 +59,7 @@ const liveOverlay = (
 
 export interface ClinicianDay {
   queue: QueueItem[];
+  patientReadQueue: QueueItem[];
   loading: boolean;
   error: string | undefined;
   /**
@@ -79,6 +83,8 @@ export type DayScope = 'own' | 'practice';
 type DayBoard = {
   owner: ListOwner;
   appointments: Appointment[];
+  appointmentsAtCutoff: boolean;
+  bookingReads?: { sequence: number; appointments: Appointment[]; cutoff: boolean };
   encounters: Encounter[];
   localEncounters: Array<{ encounter: Encounter; atMs: number }>;
   answered: boolean;
@@ -89,6 +95,7 @@ type DayBoard = {
 
 const EMPTY_DAY = {
   appointments: [],
+  appointmentsAtCutoff: false,
   encounters: [],
   localEncounters: [],
   answered: false,
@@ -112,13 +119,15 @@ const encounterReadRefused = (encounter: Encounter, refusals: ReadonlySet<string
   refusals.has(`Encounter/${encounter.id}`)
   || encounterAppointmentIds(encounter).some((id) => refusals.has(`Appointment/${id}`));
 
-export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
+export const useClinicianDay = (scope: DayScope = 'own', enabled = true): ClinicianDay => {
   const { currentUser, practitionerRoles } = useAuthServiceContext();
   const { fetchTodaysAppointmentsForOrg } = useAppointmentServiceContext();
-  const { fetchEncounters, fetchEncounter } = useEncounterServiceContext();
+  const { fetchEncounters, fetchEncounter, fetchVisitsForBookings } = useEncounterServiceContext();
   // Its identity follows the service's cached list; the board should not refetch when a chart loads.
   const fetchEncounterRef = useRef(fetchEncounter);
   fetchEncounterRef.current = fetchEncounter;
+  const readingDay = useRef(enabled);
+  readingDay.current = enabled;
   const { unpackBundle } = useFhirServiceContext();
 
   const [board, setBoard] = useState<DayBoard>();
@@ -140,7 +149,7 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
   const endISO = end.toISOString();
   const { owner, live } = useListOwner(JSON.stringify([practitionerId, roleIds, locationIds, scope, startISO]));
   const reads = useMemo(() => ({
-    owner, sequence: 0, completed: 0, bookings: new Map<string, DayBooking>(), encounterRefusals: new Set<string>(),
+    owner, sequence: 0, completed: 0, discovered: 0, bookings: new Map<string, DayBooking>(), encounterRefusals: new Set<string>(),
     refusedEncounterSearches: new Set<string>(),
   }), [owner]);
   const stillCurrent = useCallback(() => live(owner) && getLocalDayRange().start.toISOString() === startISO, [live, owner, startISO]);
@@ -183,25 +192,82 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
   const poll = useCallback(() => setTick((t) => ({ n: t.n + 1, initiator: 'background' })), []);
 
   useEffect(() => {
-    if (!practitionerId || !stillCurrent()) return;
+    if (!enabled || !practitionerId || !stillCurrent()) return;
 
     const started = ++reads.sequence;
     // A newer request supersedes this answer only once that request has completed.
-    const canPublish = () => stillCurrent() && started > reads.completed;
+    const canPublish = () => readingDay.current && stillCurrent() && started > reads.completed;
     updateBoard((current) => ({ ...current, loading: true, error: undefined, errorIsRetryable: true }));
 
     fetchTodaysAppointmentsForOrg(startISO, endISO)
       .then(async (apptBundle) => {
         if (!canPublish()) return;
         const fetchedAppointments = unpackBundle(apptBundle) as Appointment[];
-        const appointments = fetchedAppointments.filter(keepAppointment);
+        const cutoff = isCutoffBound(apptBundle);
+        const scopedAppointments = fetchedAppointments.filter(keepAppointment);
+        // Both publications use the original cutoff, even if a write arrived during the visit reads.
+        const currentBookings = (bookings: Map<string, DayBooking>) => reconcileAppointmentRows(
+          cutoff ? scopedAppointments : withLaterWrites(fetchedAppointments, bookings, started, keepAppointment),
+          keepAppointment, cutoff,
+        );
+        const appointments = cutoff ? currentBookings(reads.bookings) : scopedAppointments;
+        if (started > reads.discovered) {
+          reads.discovered = started;
+          // The patient reads can start as soon as the booking identifies the patient.
+          // The visible queue still waits for its checked Encounter status.
+          const discoveredBookings = cutoff ? appointments : currentBookings(new Map(reads.bookings));
+          updateBoard((current) => ({
+            ...current,
+            bookingReads: { sequence: started, appointments: discoveredBookings, cutoff },
+          }));
+        }
 
-        // Encounter searches require a patient subject. Each booking supplies one, so a failed
-        // lookup affects only that booking.
-        const searches = await Promise.all(appointments.map(async (appointment) => ({
+        const readBooking = async (appointment: Appointment) => ({
           appointment,
           ...await readEncounterResult(fetchEncounters({ appointment, initiator: tick.initiator })),
-        })));
+        });
+        const byPatient = new Map<string, Appointment[]>();
+        const ungrouped: Appointment[] = [];
+        for (const appointment of appointments) {
+          const patientId = appointmentPatientId(appointment);
+          if (!patientId || !appointment.id) {
+            ungrouped.push(appointment);
+            continue;
+          }
+          const group = byPatient.get(patientId) ?? [];
+          group.push(appointment);
+          byPatient.set(patientId, group);
+        }
+        // Group only bookings of the same patient. A partial or failed group leaves the
+        // individual checks in charge, including each booking's access refusal.
+        const readGroup = async (patientId: string, group: Appointment[]) => {
+          if (group.length === 1) return [await readBooking(group[0])];
+          const ids = group.map(({ id }) => id as string);
+          const { data } = await readEncounterResult(fetchVisitsForBookings(patientId, ids, tick.initiator));
+          if (!canPublish()) return [];
+          if (!data || isSearchTruncated(data) || isAsOfIncomplete(data) || mayMissRecentWrite(data)) {
+            return Promise.all(group.map(readBooking));
+          }
+          const searchStarted = searchStartedOf(data);
+          return group.map((appointment) => {
+            const matches = (encounter: Encounter) => encounter.subject?.reference === `Patient/${patientId}`
+              && encounterAppointmentIds(encounter).includes(appointment.id as string);
+            const scoped = { ...data, entry: data.entry?.filter(({ resource }) => resource && matches(resource as Encounter)) };
+            if (searchStarted !== undefined) markSearchStarted(scoped, searchStarted);
+            return { appointment, refused: false, data: overlayHeldBundle('Encounter', scoped, matches) as Bundle<Encounter> };
+          });
+        };
+        const readsByBooking = [
+          ...ungrouped.map(async (appointment) => [await readBooking(appointment)]),
+          ...Array.from(byPatient).flatMap(([patientId, group]) => {
+            const batches: ReturnType<typeof readGroup>[] = [];
+            for (let offset = 0; offset < group.length; offset += 40) {
+              batches.push(readGroup(patientId, group.slice(offset, offset + 40)));
+            }
+            return batches;
+          }),
+        ];
+        const searches = (await Promise.all(readsByBooking)).flat();
         if (!canPublish()) return;
         // Once denied, this booking's search uses the server's rows. An empty reply can carry a local receipt.
         const fromSearch = ({ appointment, data }: (typeof searches)[number]): Encounter[] => {
@@ -252,12 +318,14 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
         });
         const readable = (encounter: Encounter) => !encounterReadRefused(encounter, refusals);
         const encounters = newestById([...searchedEncounters, ...checkIns.flatMap(({ data }) => data ? [data] : [])].filter(readable));
-        const reconciled = withLaterWrites(fetchedAppointments, reads.bookings, started, keepAppointment);
+        const reconciled = currentBookings(reads.bookings);
         reads.encounterRefusals = refusals;
         reads.completed = started;
         updateBoard((current) => ({
           ...current,
           appointments: reconciled,
+          appointmentsAtCutoff: cutoff,
+          bookingReads: current.bookingReads && current.bookingReads.sequence > started ? current.bookingReads : undefined,
           encounters,
           localEncounters: liveOverlay(current.localEncounters.filter(({ encounter }) => readable(encounter)), encounters, Date.now()),
           answered: true,
@@ -273,11 +341,12 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
         updateBoard((current) => ({
           ...current,
           loading: false,
+          bookingReads: current.bookingReads && current.bookingReads.sequence > started ? current.bookingReads : undefined,
           error: describeFetchFailure(err, 'Could not load your day'),
           errorIsRetryable: isRetryableFailure(err),
         }));
       });
-  }, [practitionerId, startISO, endISO, tick, fetchTodaysAppointmentsForOrg, fetchEncounters, unpackBundle, keepAppointment, reads, stillCurrent, updateBoard]);
+  }, [enabled, practitionerId, startISO, endISO, tick, fetchTodaysAppointmentsForOrg, fetchEncounters, fetchVisitsForBookings, unpackBundle, keepAppointment, reads, stillCurrent, updateBoard]);
 
   const current = board?.owner === owner ? board : undefined;
   const { appointments, encounters, localEncounters } = current ?? EMPTY_DAY;
@@ -293,6 +362,10 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
     );
   }, [appointments, encounters, localEncounters]);
   const queue = useMemo<QueueItem[]>(() => buildQueue({ appointments, encounters: dayEncounters }), [appointments, dayEncounters]);
+  const bookingReads = current?.bookingReads;
+  const patientReadQueue = useMemo(() => bookingReads
+    ? [...buildQueue({ appointments: bookingReads.appointments, encounters: [] }), ...queue.filter((item) => !item.appointment)]
+    : queue, [bookingReads, queue]);
 
   // Every record this board has read or written for one of its visits is known to its viewer, so a save of that visit
   // (Undo check-in, Check in) names it even when the server's search later misses it. Only the visit's own patient.
@@ -317,6 +390,7 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
       const known = reads.bookings.get(resource.id);
       const inScope = keepAppointment(resource);
       if (known && keepsKnownBooking(known, resource, removed)) return;
+      if ((removed || inScope || known) && !holdAppointmentBroadcast(resource, removed)) return;
       // An event may move a booking out of this board while an older copy is still on its way.
       const item: Appointment = inScope ? resource : {
         resourceType: 'Appointment',
@@ -326,9 +400,19 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
         participant: [],
       };
       reads.bookings.set(resource.id, { item, removed, seq: ++reads.sequence });
+      const publishEvent = (appointments: Appointment[], cutoff: boolean): Appointment[] => cutoff
+        ? reconcileAppointmentRows(
+          appointments.filter(appointment => appointment.id !== resource.id || !laterThan(resource, appointment)),
+          keepAppointment, true,
+        )
+        : applyById(appointments, resource, !removed && inScope);
       updateBoard((current) => ({
         ...current,
-        appointments: applyById(current.appointments, resource, !removed && inScope),
+        appointments: publishEvent(current.appointments, current.appointmentsAtCutoff || current.bookingReads?.cutoff === true),
+        bookingReads: current.bookingReads && {
+          ...current.bookingReads,
+          appointments: publishEvent(current.bookingReads.appointments, current.bookingReads.cutoff),
+        },
       }));
       return;
     }
@@ -349,19 +433,21 @@ export const useClinicianDay = (scope: DayScope = 'own'): ClinicianDay => {
     });
   }, [keepAppointment, practitionerId, reads, stillCurrent, updateBoard]);
 
-  useLiveDayEvents(applyDayEvent, poll);
+  useLiveDayEvents(applyDayEvent, poll, enabled);
 
   // The fallback read, and a read on window focus.
   useEffect(() => {
+    if (!enabled) return;
     const interval = window.setInterval(poll, REFRESH_MS);
     window.addEventListener('focus', refresh);
     return () => { window.clearInterval(interval); window.removeEventListener('focus', refresh); };
-  }, [refresh, poll]);
+  }, [enabled, refresh, poll]);
 
   return {
     queue,
-    loading: Boolean(practitionerId && (!current || (current.loading && !current.answered))),
-    error: current?.error,
+    patientReadQueue,
+    loading: Boolean(enabled && practitionerId && (!current || (current.loading && !current.answered))),
+    error: enabled ? current?.error : undefined,
     errorIsRetryable: current?.errorIsRetryable ?? true,
     refresh,
     noteLocalEncounter,

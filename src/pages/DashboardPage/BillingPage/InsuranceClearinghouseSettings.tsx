@@ -25,8 +25,11 @@ function readChoice(value: unknown): Choice {
     return { clearinghouse: choice.clearinghouse, offered: [...new Set(choice.offered)], revision: choice.revision };
 }
 
-export default function InsuranceClearinghouseSettings({ organizationId, canEdit, onChoiceChanged }: {
-    organizationId: string; canEdit: boolean; onChoiceChanged: () => void;
+export default function InsuranceClearinghouseSettings({ organizationId, canEdit, switchToAdmin, onChoiceChanged }: {
+    organizationId: string;
+    canEdit: boolean;
+    switchToAdmin?: () => void;
+    onChoiceChanged: () => void;
 }) {
     const { get, put } = useHttpService();
     const [view, setView] = useState<View>({ state: 'loading' });
@@ -113,12 +116,21 @@ export default function InsuranceClearinghouseSettings({ organizationId, canEdit
                 <button type="button" className="btn btn-blue-ghost" onClick={() => void checkChoice()}>Check saved choice</button>
             </>}
             {view.state === 'ready' && view.saved.offered.length === 0 && <p>No clearinghouses are available for this practice.</p>}
-            {view.state === 'ready' && view.saved.offered.length > 0 && !canEdit && <dl className="ak-facts">
-                <div className="ak-facts__item">
-                    <dt>Current clearinghouse</dt>
-                    <dd>{view.saved.clearinghouse ? names[view.saved.clearinghouse] : 'None selected'}</dd>
-                </div>
-            </dl>}
+            {view.state === 'ready' && view.saved.offered.length > 0 && !canEdit && <>
+                <dl className="ak-facts">
+                    <div className="ak-facts__item">
+                        <dt>Current clearinghouse</dt>
+                        <dd>{view.saved.clearinghouse ? names[view.saved.clearinghouse] : 'None selected'}</dd>
+                    </div>
+                </dl>
+                {switchToAdmin ? (
+                    <button type="button" className="btn btn-blue-ghost" onClick={switchToAdmin}>
+                        Switch to Admin to choose a clearinghouse
+                    </button>
+                ) : !view.saved.clearinghouse && (
+                    <p>A practice administrator can choose the clearinghouse in Admin → Billing → Pricing options → Settings.</p>
+                )}
+            </>}
             {view.state === 'ready' && view.saved.offered.length > 0 && canEdit && (
                 <form className="space-y-3" onSubmit={save}>
                     <label className="block space-y-1">

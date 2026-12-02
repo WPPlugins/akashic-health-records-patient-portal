@@ -26,7 +26,7 @@ export const SandboxWayBack = () => (
   <div className="practice-setup__step practice-setup__step--optional">
     <span className="practice-setup__marker" aria-hidden>i</span>
     <span className="practice-setup__step-body">
-      <span className="practice-setup__step-title">Practice with sample patients</span>
+      <span className="practice-setup__step-title">Sandbox Mode</span>
       <span className="practice-setup__step-detail">
         Choose Sandbox Mode under Workspace mode in the practice menu at the top left.
       </span>
@@ -77,9 +77,9 @@ const PracticeSandboxStep = ({ organization }: PracticeSandboxStepProps) => {
       <span className="practice-setup__marker" aria-hidden>i</span>
       <span className="practice-setup__step-body">
         <span className="practice-setup__step-title">
-          Practice with sample patients <small className="practice-setup__optional">Optional</small>
+          Sandbox Mode <small className="practice-setup__optional">Optional</small>
         </span>
-        <span className="practice-setup__step-detail">Use a copy of your practice with sample data.</span>
+        <span className="practice-setup__step-detail">Practice with sample patients in a copy of your practice.</span>
         <span className="practice-setup__optional-actions">
           <button type="button" className="btn btn-blue" onClick={() => setExplaining(true)}>
             See how it works

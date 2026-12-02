@@ -26,6 +26,7 @@ import { STAFF_WORKSPACES } from '../../../../../utils/staffRoleCatalog';
 import { getStaffScheduleRecord } from '../../../../../utils/staffScheduleRecord';
 import { holdsClinicianSeat } from '../../../../../utils/clinicianEnabled';
 import { describeWriteFailure } from '../../../../../utils/fetchFailureMessage';
+import { resolveOrgAppointmentPolicy } from '../../../../../config/appointmentPolicy';
 import {
     applyRefSelfBookable,
     choiceToOverride,
@@ -65,6 +66,7 @@ const StaffServicesOfferedPage = () => {
     } = usePractitionerServiceContext();
     const { updatePractitionerRole } = usePractitionerRoleServiceContext();
     const { currentOrganization } = useAuthServiceContext();
+    const practiceVideoEnabled = resolveOrgAppointmentPolicy(currentOrganization ?? undefined).telehealthEnabled;
     // The same gate the Schedules page puts on its editor: working hours are set by an administrator.
     // Offering the editor here to anybody else offered writes the server refuses.
     const { activeWorkspace, canManage: canManageSection } = useStaffPermissionServiceContext();
@@ -485,7 +487,7 @@ const StaffServicesOfferedPage = () => {
                                                 Remove
                                             </button>
                                         </div>
-                                        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                                        <div className={practiceVideoEnabled ? "mt-2 grid gap-3 sm:grid-cols-2" : "mt-2"}>
                                             {/* Online booking is set on the service; an override stored here before is shown so it can be cleared. */}
                                             <div className="ak-label flex flex-col gap-1">
                                                 Patients can book online
@@ -500,17 +502,19 @@ const StaffServicesOfferedPage = () => {
                                                     </span>
                                                 )}
                                             </div>
-                                            <label className="ak-label flex flex-col gap-1">
-                                                Delivered by video
-                                                <select
-                                                    value={overrideToTelehealthChoice(telehealthOverride)}
-                                                    onChange={(event) => setTelehealthChoice(id, event.target.value as TelehealthEligibleChoice)}
-                                                >
-                                                    {TELEHEALTH_CHOICES.map((choice) => (
-                                                        <option key={choice} value={choice}>{TELEHEALTH_CHOICE_LABELS[choice]}</option>
-                                                    ))}
-                                                </select>
-                                            </label>
+                                            {practiceVideoEnabled && (
+                                                <label className="ak-label flex flex-col gap-1">
+                                                    Delivered by video
+                                                    <select
+                                                        value={overrideToTelehealthChoice(telehealthOverride)}
+                                                        onChange={(event) => setTelehealthChoice(id, event.target.value as TelehealthEligibleChoice)}
+                                                    >
+                                                        {TELEHEALTH_CHOICES.map((choice) => (
+                                                            <option key={choice} value={choice}>{TELEHEALTH_CHOICE_LABELS[choice]}</option>
+                                                        ))}
+                                                    </select>
+                                                </label>
+                                            )}
                                         </div>
                                     </div>
                                 ))}
@@ -523,6 +527,9 @@ const StaffServicesOfferedPage = () => {
                                 <p className="ak-field-help">
                                     Whether patients can book a service online is set on the service, under Practice services.
                                 </p>
+                                {!practiceVideoEnabled && (
+                                    <p className="ak-field-help">Video visits are off for this practice.</p>
+                                )}
                             </>
                         )}
                         <Spacer margin="4" />

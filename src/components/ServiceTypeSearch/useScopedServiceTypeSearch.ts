@@ -1,3 +1,4 @@
+import { MIN_SNOMED_SEARCH_CHARS } from '../../utils/searchQuery';
 import { useEffect, useMemo, useState } from 'react';
 import { IValueSet, useAuthServiceContext, useValueSetServiceContext } from '../../services';
 import { ServiceCategory, useServiceCategories } from '../../config/serviceCategories';
@@ -7,8 +8,7 @@ import { PRACTICE_TYPE_SYSTEM } from '../../utils/staffRoleCatalog';
 // service editors choose it this way, so a type one of them saves is always one the other, and the server, accept.
 
 export const SNOMED_SYSTEM = 'http://snomed.info/sct';
-// The terminology server rejects term searches shorter than this (HAPI-0389).
-export const MIN_SNOMED_SEARCH_CHARS = 3;
+export { MIN_SNOMED_SEARCH_CHARS };
 
 /** Whether a type is one booking can route by: a SNOMED concept with its code. */
 export const isCodedServiceType = (concept: Partial<IValueSet> | null | undefined): boolean =>

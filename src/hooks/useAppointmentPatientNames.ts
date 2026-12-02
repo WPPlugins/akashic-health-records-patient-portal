@@ -73,8 +73,12 @@ const patientIdOf = appointmentPatientId;
  * The caller passes ids; every rule about caching, one-fetch-per-id and how a failure is recorded
  * stays here, once.
  */
-export function usePatientNamesByIds(patientIds: readonly (string | undefined)[]): PatientNameResolution {
+export function usePatientNamesByIds(
+  patientIds: readonly (string | undefined)[],
+  readPatient?: (id: string) => Promise<Patient>,
+): PatientNameResolution {
   const { fetchPatient } = usePatientServiceContext();
+  const read = readPatient ?? fetchPatient;
 
   const [resolved, setResolved] = useState<Record<string, Resolved>>({});
   // Synchronous, so several rows referencing one patient in the same tick cannot each start a fetch.
@@ -101,7 +105,7 @@ export function usePatientNamesByIds(patientIds: readonly (string | undefined)[]
       const results = await Promise.all(
         toFetch.map(async (id): Promise<readonly [string, Resolved]> => {
           try {
-            const patient = await fetchPatient(id);
+            const patient = await read(id);
             // `formatFhirHumanName` returning nothing is a resolved record with no usable name - kept
             // apart from a failed read, because the row's fallback differs between the two.
             return [id, {
@@ -127,7 +131,7 @@ export function usePatientNamesByIds(patientIds: readonly (string | undefined)[]
         return next;
       });
     })();
-  }, [idsKey, fetchPatient]);
+  }, [idsKey, read]);
 
   return useMemo(() => {
     const names: Record<string, string> = {};
@@ -148,9 +152,12 @@ export function usePatientNamesByIds(patientIds: readonly (string | undefined)[]
   }, [resolved]);
 }
 
-export function useAppointmentPatientNames(appointments: Appointment[]): PatientNameResolution {
+export function useAppointmentPatientNames(
+  appointments: Appointment[],
+  readPatient?: (id: string) => Promise<Patient>,
+): PatientNameResolution {
   // The id rule stays `appointmentPatientId`, so the fetch reads ids exactly as the LABEL rule does,
   // by construction - the property this file's header exists to protect.
   const ids = useMemo(() => appointments.map(patientIdOf), [appointments]);
-  return usePatientNamesByIds(ids);
+  return usePatientNamesByIds(ids, readPatient);
 }

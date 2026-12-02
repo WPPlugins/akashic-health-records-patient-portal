@@ -1,6 +1,8 @@
+import type { Schedule } from 'fhir/r4';
 import { byDesignCopy } from './bookabilityCopy';
 import { sortBlockers, type BookabilityBlocker } from './bookabilityReasons';
-import type { Relaxation, RelaxableAxis } from './softConstraints';
+import { evaluateScheduleMatch, type MatchContext, type MatchCriteria } from './matchSchedules';
+import { softConstraints, type Relaxation, type RelaxableAxis } from './softConstraints';
 
 /**
  * WHAT TO SAY WHEN A COMBINATION YIELDS NOTHING.
@@ -74,6 +76,27 @@ export const deadEndText = (
     const { why, remedy } = explainDeadEnd(blockers, relaxations);
     const parts = [why, remedy].filter(Boolean);
     return parts.length > 0 ? parts.join(' ') : undefined;
+};
+
+/** The practitioner picker has no options after checking for openings. */
+export const practitionerDeadEndText = (
+    schedules: Schedule[],
+    criteria: MatchCriteria,
+    ctx: MatchContext,
+): string => {
+    const noOnlineTimes = 'There are no times open for online booking right now. Call the practice for help booking.';
+    const matches = schedules.map((schedule) => evaluateScheduleMatch(schedule, criteria, ctx));
+    if (matches.some((match) => match.ok)) return noOnlineTimes;
+
+    const wantsVideo = Boolean(ctx.virtualLocationId && criteria.location === ctx.virtualLocationId);
+    const relaxations = softConstraints(schedules, criteria, ctx);
+    const blockers = matches.flatMap((match) => match.blockers).filter((blocker) => {
+        if (wantsVideo) return true;
+        // For a physical site or no preference, video-only blocks can fail for reasons unrelated to the visit.
+        return blocker !== 'NO_VIRTUAL_LOCATION_ON_BLOCK'
+            && (relaxations.length > 0 || blocker === 'NEW_PATIENT_EXAM_NO_ELIGIBLE_BLOCK');
+    });
+    return deadEndText(blockers, relaxations) ?? noOnlineTimes;
 };
 
 /** Exported for the copy test, which pins that no implementation vocabulary reaches a person. */

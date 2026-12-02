@@ -1,8 +1,9 @@
 // The search index lags a write by 10 to 20 seconds, so a list re-read by search right after a save shows the old
 // state. What each successful write of this browser returned is held, keyed by type and id, and overlaid on searched
 // lists until the search provably has that version or later, or WRITE_THROUGH_HOLD_MS passes. Only writes of this viewer.
-import { isAsOfIncomplete, SEARCH_TRUNCATED_RELATION } from './searchTruncation';
+import { isAsOfIncomplete, isCutoffBound, SEARCH_TRUNCATED_RELATION } from './searchTruncation';
 import { isReturnedResult, withheldText } from './returnedPublication';
+import { isArchived } from './archivedResource';
 
 type Versioned = { resourceType?: string; id?: string; meta?: { versionId?: string; lastUpdated?: string } };
 
@@ -232,6 +233,9 @@ export const overlayWrites = <T extends Versioned>(
 // practice changes. Writes are numbered in the order they start; a write that started before the current viewer
 // began is not admitted.
 const holds = new Map<string, WriteHold<Versioned>>();
+// Appointment lists order authorized revisions even after the transient write hold expires.
+type AppointmentRevision = { item: Versioned; removed: boolean; hadRemoval: boolean };
+const appointmentRevisions = new Map<string, AppointmentRevision>();
 // Written ids whose resource this viewer could not read back yet: when each was written, the list it belongs to, how
 // many reads failed, when it may next be read, and the read that owns it while one is in flight.
 type Awaited = { at: number; attempts: number; dueAt: number; scope?: string; inFlight?: number };
@@ -304,6 +308,7 @@ const expire = (resourceType: string, now: number): void => {
 
 export const clearWriteThroughHolds = (): void => {
     holds.clear(); awaited.clear(); barriers.clear(); changedAt.clear(); viewerChangedAt = 0;
+    appointmentRevisions.clear();
     lostAnswers.clear(); lostAnswersChanged();
     generations.forEach((_, resourceType) => bump(resourceType));
 };
@@ -472,6 +477,7 @@ export const setWriteThroughViewer = (viewer: string | null, now = Date.now()): 
     holds.clear();
     awaited.clear();
     barriers.clear();
+    appointmentRevisions.clear();
     generations.forEach((_, resourceType) => bump(resourceType));
     viewerListeners.forEach((listener) => listener());
     lostAnswersChanged();
@@ -482,6 +488,7 @@ export const holdWrite = (resource: Versioned | undefined, now = Date.now(), sta
     expire(resource.resourceType, now);
     const barrier = resource.id ? barriers.get(resource.resourceType)?.get(resource.id) : undefined;
     if (barrier && startedIn <= barrier.order) return;
+    if (resource.resourceType === 'Appointment' && !rememberAppointmentRevision(resource, isArchived(resource))) return;
     noteWrite(resource.resourceType, now);
     const recovered = resource.id ? awaited.get(resource.resourceType)?.get(resource.id) : undefined;
     if (recovered && resource.id) awaited.get(resource.resourceType)?.delete(resource.id);
@@ -503,6 +510,96 @@ export const holdDelete = (resource: Versioned | undefined, now = Date.now(), st
     rememberWrite(holdOf(resource.resourceType), resource, now, true, order);
 };
 
+const appointmentRevisionOf = (resource: Versioned): AppointmentRevision | undefined =>
+    resource.resourceType === 'Appointment' && resource.id ? appointmentRevisions.get(resource.id) : undefined;
+
+function rememberAppointmentRevision(resource: Versioned, removed: boolean): boolean {
+    if (resource.resourceType !== 'Appointment' || !resource.id) return true;
+    const known = appointmentRevisions.get(resource.id);
+    if (known) {
+        const order = compareVersions(resource, known.item);
+        if (order === -1 || (!removed && known.removed && order !== 1)) return false;
+        if (order === undefined) {
+            if (known.removed) return removed;
+            // A versionless delete can remove the original row. Reopening it requires revision proof.
+            if (!removed || known.hadRemoval) return false;
+        }
+        if (order === 0 && removed === known.removed) return true;
+    } else if (!removed && compareVersions(resource, resource) === undefined) {
+        return true;
+    }
+
+    appointmentRevisions.set(resource.id, {
+        item: removed ? {
+            resourceType: 'Appointment', id: resource.id,
+            meta: { versionId: resource.meta?.versionId, lastUpdated: resource.meta?.lastUpdated },
+        } : resource,
+        removed,
+        hadRemoval: removed || known?.hadRemoval === true,
+    });
+    return true;
+}
+
+/** Record an accepted socket revision before a view publishes it. */
+export const holdAppointmentBroadcast = (appointment: Versioned, removed: boolean, now = Date.now()): boolean => {
+    if (appointment.resourceType !== 'Appointment' || !appointment.id) return false;
+    expire('Appointment', now);
+    const previous = appointmentRevisionOf(appointment);
+    const held = holds.get('Appointment')?.get(appointment.id);
+    if (held && compareVersions(appointment, held.resource) === -1) return false;
+    if (!rememberAppointmentRevision(appointment, removed)) return false;
+    if (removed) {
+        if (appointmentRevisionOf(appointment) !== previous) noteWrite('Appointment', now);
+    } else {
+        holdWrite(appointment, now);
+    }
+    return true;
+};
+
+function reconcileAppointment<T extends Versioned>(resource: T, belongs: (item: T) => boolean, cutoff: boolean): T | undefined {
+    const known = appointmentRevisionOf(resource);
+    const removed = resource.resourceType === 'Appointment' && isArchived(resource);
+    if (cutoff) {
+        if (removed) return undefined;
+        if (!known) return resource;
+        const order = compareVersions(resource, known.item);
+        // A historical result can be suppressed, but must never show a newer body than the cutoff permits.
+        return order === 1 || (order === 0 && !known.removed) ? resource : undefined;
+    }
+
+    if (rememberAppointmentRevision(resource, removed)) return removed ? undefined : resource;
+    if (!known || known.removed) return undefined;
+    const current = known.item as T;
+    return belongs(current) ? current : undefined;
+}
+
+/** Replace stale current rows only when they belong. Cutoff rows can only be suppressed. */
+export const reconcileAppointmentRows = <T extends Versioned>(
+    resources: readonly T[],
+    belongs: (item: T) => boolean,
+    cutoff = false,
+): T[] => resources.flatMap((resource) => {
+    const current = reconcileAppointment(resource, belongs, cutoff);
+    return current ? [current] : [];
+});
+
+/** Recheck a previously fetched bundle at publication, preserving its entry and query metadata. */
+export const reconcileAppointmentBundle = <T extends Versioned, B extends {
+    entry?: { resource?: T }[]; total?: number; link?: { relation?: string }[];
+}>(bundle: B, belongs: (item: T) => boolean): B => {
+    const entries = bundle.entry ?? [];
+    const cutoff = isCutoffBound(bundle);
+    const shown = entries.flatMap((entry) => {
+        if (!entry.resource) return [entry];
+        const current = reconcileAppointment(entry.resource, belongs, cutoff);
+        if (!current) return [];
+        return [current === entry.resource ? entry : { ...entry, resource: current }];
+    });
+    if (shown.length === entries.length && shown.every((entry, index) => entry === entries[index])) return bundle;
+    const total = bundle.total === undefined ? {} : { total: Math.max(0, bundle.total - (entries.length - shown.length)) };
+    return { ...bundle, entry: shown, ...total };
+};
+
 export const isHeld = (resourceType: string, id: string | null | undefined, now = Date.now()): boolean => {
     expire(resourceType, now);
     const entry = id ? holds.get(resourceType)?.get(id) : undefined;
@@ -519,7 +616,8 @@ export const overlayHeld = <T extends Versioned>(
     preferSearched?: (resource: T) => boolean,
 ): T[] => {
     expire(resourceType, now);
-    return overlayWrites(holdOf(resourceType) as WriteHold<T>, searched, belongs, now, complete, searchStarted, () => bump(resourceType), preferSearched);
+    const shown = overlayWrites(holdOf(resourceType) as WriteHold<T>, searched, belongs, now, complete, searchStarted, () => bump(resourceType), preferSearched);
+    return resourceType === 'Appointment' ? reconcileAppointmentRows(shown, belongs) : shown;
 };
 
 /** False for a search that stopped at a page cap or still names a next page, or one served as of a cutoff and not in
@@ -543,7 +641,9 @@ export const overlayHeldBundle = <T extends Versioned>(
     // SERVED AS OF A CUTOFF AND NOT IN FULL: this read may show only what the server served. A held body is newer
     // than it may show, and a row it left out is unknown rather than missing - so nothing is laid over it, added to
     // it or settled by it.
-    if (isAsOfIncomplete(bundle)) return bundle;
+    if (resourceType === 'Appointment' ? isCutoffBound(bundle) : isAsOfIncomplete(bundle)) {
+        return resourceType === 'Appointment' ? reconcileAppointmentBundle(bundle, belongs) : bundle;
+    }
     const searched = (bundle.entry ?? []).map((entry) => entry.resource).filter((resource): resource is T => resource !== undefined);
     const shown = overlayHeld(resourceType, searched, belongs, now, searchIsComplete(bundle), started, preferSearched);
     if (shown.length === searched.length && shown.every((resource, index) => resource === searched[index])) return bundle;

@@ -16,6 +16,7 @@ import { replaceSavedRoles, replacedSourceRoles } from '../../../../../utils/rep
 import { OwnerClinicianRoleNotice } from '../../../../../components/ClinicianSeat/OwnerClinicianRoleNotice';
 import { workspacesForRole } from '../../../../../utils/staff/ownerClinicianRole';
 import {
+    clinicianSeatOffer,
     describeClinicianSeatCharge,
     isSeatPriceChanged,
     mayOfferClinicianSeat,
@@ -334,6 +335,10 @@ const StaffWorkspacesPage = () => {
         // the sentence hedges rather than guessing at somebody's bill.
         hasSubscription: billingStatus === null ? undefined : billingStatus !== 'free_basic',
     });
+    const seatOffer = clinicianSeatOffer(
+        billingStatus !== null && !clinicianCountSettling ? clinicianCount : undefined,
+        addOnPricing?.unitPriceCents?.clinicianSeats,
+    );
     const canManageClinicianSeats = mayOfferClinicianSeat({
         canManageClinicians: canManage('clinicians'),
         isAdminActor,
@@ -747,6 +752,7 @@ const StaffWorkspacesPage = () => {
                                     onCheckedChange={setClinicianSeatOn}
                                     practitionerWorkspaceSelected={practitionerWorkspaceSelected}
                                     savedEnabled={savedClinicianEnabled}
+                                    offer={seatOffer}
                                     disabled={saving}
                                 />
                             )}

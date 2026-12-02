@@ -2,12 +2,13 @@ import { captureSandboxRequest, noteSandboxDisabled, sandboxRequestNamesOwner } 
 import { environment } from '../environments/environment';
 import { demoTabAtLoad } from '../services/authStorage';
 import { noteDemoRefusal } from '../services/demoTab';
+import { API_CONTRACT } from './apiContract';
 
 declare const AKASHIC_CLIENT_VERSION: string | undefined;
 
 /** What this client is, as the API is told: the contract it speaks and the build it came from. */
 export const CLIENT_MANIFEST = {
-    apiContract: 'v1',
+    apiContract: `v${API_CONTRACT}`,
     clientVersion: typeof AKASHIC_CLIENT_VERSION === 'string' && AKASHIC_CLIENT_VERSION ? AKASHIC_CLIENT_VERSION : 'unknown',
 } as const;
 

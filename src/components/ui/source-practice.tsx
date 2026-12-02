@@ -7,7 +7,12 @@ type Attributed = Parameters<typeof createdAtOrganization>[0];
 
 /** The practice a record was written at, from its stored attribution only: no request per row, and never
  *  the viewer's own practice in place of a missing one. */
-export const SourcePractice = ({ resource, className, full = false }: { resource?: Attributed; className?: string; full?: boolean }) => {
+export const SourcePractice = ({ resource, className, full = false, showEntryPractice = false }: {
+  resource?: Attributed;
+  className?: string;
+  full?: boolean;
+  showEntryPractice?: boolean;
+}) => {
   if (isFromAnotherHealthSystem(resource)) return <PersonalRecordSource resource={resource} className={className} brief={!full} />;
   const { name } = createdAtOrganization(resource);
   return (
@@ -15,7 +20,7 @@ export const SourcePractice = ({ resource, className, full = false }: { resource
       {name ? (
         <>
           <OrgBadge name={name} />
-          <span className="ak-org-line__name">{name}</span>
+          <span className="ak-org-line__name">{showEntryPractice ? "Entered at " : ""}{name}</span>
         </>
       ) : (
         "Practice not recorded"

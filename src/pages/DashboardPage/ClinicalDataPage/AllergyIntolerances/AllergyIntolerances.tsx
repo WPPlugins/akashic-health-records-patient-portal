@@ -40,6 +40,7 @@ import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireO
 import { isCurrent } from '../../../../utils/patientHealthSummary';
 import { isAllergyPlaceholder } from '../../../../utils/allergyPlaceholder';
 import RecordTabs, { type RecordTab } from '../../PatientsPage/PatientPage/RecordStream/RecordTabs';
+import { RecordNameFilter, matchesRecordName } from '../../../../components/RecordNameFilter/RecordNameFilter';
 
 const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomePage?: boolean; elevated?: boolean }) => {
     const { standing: recordStanding } = useChartRecordStanding();
@@ -62,9 +63,13 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
     // The patient's page has Current and History tabs; Current is what the Allergies heading counts.
     const viewerIsPatientSide = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
     const [tab, setTab] = useState<RecordTab>('current');
+    const [nameQuery, setNameQuery] = useState('');
+    const searching = Boolean(nameQuery.trim());
     const currentAllergies = practiceView.shown.filter((allergy) => isCurrent(allergy) && !isAllergyPlaceholder(allergy));
     const pastAllergies = practiceView.shown.filter((allergy) => !currentAllergies.includes(allergy));
-    const listed = !viewerIsPatientSide ? practiceView.shown : tab === 'current' ? currentAllergies : pastAllergies;
+    const listed = !viewerIsPatientSide ? practiceView.shown
+        : searching ? practiceView.shown.filter(allergy => matchesRecordName(nameQuery, getAllergyIntoleranceDisplay(allergy)))
+            : tab === 'current' ? currentAllergies : pastAllergies;
     useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedAllergyIntolerance(null); });
     // An allergy the list no longer holds (removed, or retired with a read that could not show it) is not kept open.
     const selectedGone = Boolean(selectedAllergyIntolerance) && !loading
@@ -256,6 +261,9 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
                     <ScrollableTab>
                         <RecordPracticeNote view={practiceView} />
                         {viewerIsPatientSide && practiceView.shown.length !== 0 && (
+                            <RecordNameFilter label="Filter allergies by name" value={nameQuery} onChange={setNameQuery} />
+                        )}
+                        {viewerIsPatientSide && practiceView.shown.length !== 0 && !searching && (
                             <RecordTabs
                                 tab={tab}
                                 onChange={setTab}
@@ -265,7 +273,7 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
                             />
                         )}
                         {viewerIsPatientSide && listed.length === 0 && practiceView.shown.length !== 0 && (
-                            <p className="text-sm text-secondary">{tab === 'current' ? 'No current allergies recorded.' : 'No past allergy records.'}</p>
+                            <p className="text-sm text-secondary" role="status">{searching ? 'No allergies match that name.' : tab === 'current' ? 'No current allergies recorded.' : 'No past allergy records.'}</p>
                         )}
                         {listed.length !== 0 && (
                             <ItemGroup isBordered isSeparated isRounded size='large'>
@@ -291,7 +299,9 @@ const AllergyIntolerances = ({ isHomePage = false, elevated = false }: { isHomeP
                                                             <Text style={{ fontWeight: 500 }}>
                                                                 {displayTitle}
                                                             </Text>
-                                                            <Text variant="muted" style={{ display: 'block' }}><SourcePractice resource={allergyIntolerance} /></Text>
+                                                            <Text variant="muted" style={{ display: 'block' }}>
+                                                                <SourcePractice resource={allergyIntolerance} showEntryPractice={viewerIsPatientSide} />
+                                                            </Text>
                                                         </FlexItem>
                                                         {isAuthorizedToEdit() && (
                                                             <FlexItem>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { onStaffInvitationsChanged } from "../../../utils/staffInvitationChanges";
 import { heldPractitionerRoles } from "../../../utils/heldPractitionerRoles";
 import { useRereadOnReturn } from "../../../hooks/useRereadOnReturn";
@@ -24,16 +24,20 @@ import { describeFetchFailure, describeWriteFailure } from "../../../utils/fetch
 import { readBackResend, RESEND_CHANGED, RESEND_UNCONFIRMED } from "../../../utils/staff/invitationResend";
 import { usePractitionerRoleServiceContext } from "../../../services/PractitionerRoleService";
 import { useAuthServiceContext } from "../../../services/AuthService";
-import { CLINICAL_ORGANIZATION_ROLE_CODES } from "../../../utils/staffRoleCatalog";
+import { CLINICAL_ORGANIZATION_ROLE_CODES, rosterHasClinician } from "../../../utils/staffRoleCatalog";
 import { isClinicianEnabled } from "../../../utils/clinicianEnabled";
 import { useDirtyReport } from "../../../hooks/useDirtyReport";
-import { notifyPractitionerRolesChanged } from "../../../utils/practitionerRolesChanged";
+import { notifyPractitionerRolesChanged, onPractitionerRolesChanged } from "../../../utils/practitionerRolesChanged";
+import { onViewerChange, viewerEpoch } from "../../../utils/writeThroughHold";
+import type { useFhirPractitioners } from "../../../hooks/useFhirPractitioners";
 import { HttpError } from "../../../services/HttpService";
 import { CLINICAL_ROLE_GROUPS, clinicalRoleTemplate } from "../../../utils/clinicalRoleChoice";
 import { commonRolesFirst } from "../../../utils/rolePickerGroups";
 import ClinicianReadinessPage from "./ClinicianReadinessPage";
 import FirstClinicianSeat, { SEAT_NEEDS_THE_GRANT } from "./FirstClinicianSeat";
 import { useOptionalStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
+import { useOptionalBillingContext } from "../../../services/BillingContext";
+import { clinicianSeatOffer } from "../../../utils/clinicianSeatCharge";
 import FirstClinicianAppointments from "./FirstClinicianAppointments";
 import "./FirstClinicianPanel.css";
 import { HeldInvitationHelp } from "../../../components/SetupHelpWidget/HeldInvitationHelp";
@@ -67,6 +71,7 @@ export const FirstClinicianPanel = ({
   resumeOwnRole = false,
   resumeRoleId,
   startWithInvitation = false,
+  readCurrentPractitioners,
 }: {
   onDirtyChange?: (dirty: boolean) => void;
   /** The setup step reports readiness beneath the invitations; the staff directory does not. */
@@ -89,9 +94,19 @@ export const FirstClinicianPanel = ({
   resumeRoleId?: string;
   /** The Staff invite action starts a new form; setup keeps its existing invitation history. */
   startWithInvitation?: boolean;
+  readCurrentPractitioners?: ReturnType<typeof useFhirPractitioners>["readCurrentPractitioners"];
 }) => {
   const service = useClinicianInvitationService();
   const mayAssignSeat = useOptionalStaffPermissionServiceContext()?.canManage("clinicians") === true;
+  const billing = useOptionalBillingContext();
+  const offer = clinicianSeatOffer(
+    billing?.billingChecked && !billing.clinicianCountSettling ? billing.clinicianCount : undefined,
+    billing?.addOnPricing?.unitPriceCents?.clinicianSeats,
+  );
+  const inviteSeatNote = offer?.included ? "The included seat is available."
+    : !offer ? "Check whether the included seat is available before assigning a seat."
+      : `Your included seat is in use. ${offer.monthlyPrice
+          ? `An extra seat costs ${offer.monthlyPrice}.` : "Check the current price before assigning a seat."}`;
   const inviteFormId = useId();
   const selfFormId = useId();
   const [read, setRead] = useState<Read>("checking");
@@ -544,7 +559,36 @@ export const FirstClinicianPanel = ({
     && role.code!.every((code) => code.coding?.length && code.coding.every((coding) => coding.code && CLINICAL_ORGANIZATION_ROLE_CODES.has(coding.code))));
   // Someone who already holds a clinical role here is offered their own setup, not to become a clinician.
   const ownIsClinician = heldHere.some((role) => (role.code ?? []).some((code) => (code.coding ?? []).some((coding) => coding.code && CLINICAL_ORGANIZATION_ROLE_CODES.has(coding.code))));
-  const selfLabel = ownIsClinician ? "Set up my own appointments" : "Make myself the first clinician";
+  const viewer = useSyncExternalStore(onViewerChange, viewerEpoch);
+  const rosterKey = organizationId ? JSON.stringify([viewer, organizationId]) : undefined;
+  const [emptyRosterKey, setEmptyRosterKey] = useState<string>();
+  // The reader can change when it refreshes the directory. One open panel asks once per practice and viewer.
+  const rosterReader = useRef(readCurrentPractitioners);
+  rosterReader.current = readCurrentPractitioners;
+  const canReadRoster = readCurrentPractitioners !== undefined;
+
+  useEffect(() => {
+    setEmptyRosterKey(undefined);
+    const readRoster = rosterReader.current;
+    if (!rosterKey || ownIsClinician || !readRoster) return;
+    let current = true;
+    const stop = onPractitionerRolesChanged((role) => {
+      if (!role || role.organization?.reference === `Organization/${organizationId}`) {
+        current = false;
+        setEmptyRosterKey(undefined);
+      }
+    });
+    void readRoster().then(({ list, complete }) => {
+      if (current && viewerEpoch() === viewer && complete && !rosterHasClinician(list)) setEmptyRosterKey(rosterKey);
+    }).catch(() => {
+      // The general label is already shown while the roster is unavailable.
+    });
+    return () => { current = false; stop(); };
+  }, [canReadRoster, organizationId, ownIsClinician, rosterKey, viewer]);
+
+  const newClinicianLabel = canReadRoster && rosterKey && emptyRosterKey === rosterKey
+    ? "Make myself the first clinician" : "Make myself a clinician";
+  const selfLabel = ownIsClinician ? "Set up my own appointments" : newClinicianLabel;
   const chooseSelf = async () => {
     const turn = supersede();
     setProblem(null);
@@ -833,7 +877,7 @@ export const FirstClinicianPanel = ({
             "Helps us match this person to an existing account. Not shown to patients.")}
           <div className="first-clinician__seat-note">
             <b>An invitation does not assign a seat.</b>
-            <span>After they accept, sign in and hold a practitioner role, you can assign the included seat.</span>
+            <span>After they accept the invitation, sign in, and have a practitioner role, you can assign a seat. {inviteSeatNote}</span>
           </div>
           {offerSelf && (
           <p className="first-clinician__switch">

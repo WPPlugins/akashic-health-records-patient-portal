@@ -78,6 +78,7 @@ import { describeWriteFailure } from '../../../../utils/fetchFailureMessage';
 import { scheduleNoticeSentence } from '../../../../utils/scheduleNotice';
 import { upsertById } from '../../../../utils/upsertById';
 import { seedDefaultWorkweek } from '../../../../utils/scheduleDefaultWorkweek';
+import { formatScheduleHours, formatScheduleTime } from '../../../../utils/scheduleHours';
 
 /**
  * WHAT A SEATLESS PRACTITIONER'S SCHEDULE BLOCK SAYS INSTEAD OF HIDING TWO CONTROLS.
@@ -145,36 +146,6 @@ export const newPeriodRole = (
     practitionerRoles?.find((role) => role.active !== false) ??
     practitionerRoles?.[0];
 
-const formatTimeStr = (t?: string): string => {
-    if (!t) return '';
-    const [h, m] = t.split(':').map(Number);
-    const period = h >= 12 ? 'PM' : 'AM';
-    return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${period}`;
-};
-
-/** `siteClock` names the site's clock when the viewer is on another one; these hours are the site's wall time. */
-export const getAvailabilitySummary = (role?: PractitionerRole, siteClock?: string | null): string => {
-    const available = (role?.availableTime ?? []).filter(
-        (t) => t.allDay || (t.availableStartTime && t.availableEndTime),
-    );
-    if (!available.length) return 'No availability set';
-
-    const dayMap: Record<string, string> = {
-        sun: 'Sun', mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat',
-    };
-    // One entry per day with its own time range, e.g. "Mon 9:00 AM-5:00 PM, Wed 9:00 AM-5:00 PM".
-    const parts: string[] = [];
-    for (const t of available) {
-        const timeRange = t.allDay
-            ? 'All day'
-            : `${formatTimeStr(t.availableStartTime)}–${formatTimeStr(t.availableEndTime)}${siteClock ? ' ' + siteClock : ''}`;
-        for (const day of t.daysOfWeek ?? []) {
-            parts.push(`${dayMap[day] ?? day} ${timeRange}`);
-        }
-    }
-    return parts.length ? parts.join(', ') : 'No availability set';
-};
-
 /** A FHIR date as local midnight, or a dateTime as that instant. */
 const localDate = (value: string): Date => (/^\d{4}-\d{2}-\d{2}$/.test(value)
     ? (() => { const [y, m, d] = value.split('-').map(Number); return new Date(y, m - 1, d); })()
@@ -186,7 +157,7 @@ export const getTimeOffSummary = (breaks: ScheduleBreak[], notAvailable: ReturnT
     today.setHours(0, 0, 0, 0);
     const days = notAvailable.filter((na) => na.during?.start && localDate(na.during.end || na.during.start) >= today);
     return [
-        ...breaks.map((b) => (b.description?.trim() || 'Break') + ' ' + formatTimeStr(b.startTime) + '–' + formatTimeStr(b.endTime)),
+        ...breaks.map((b) => (b.description?.trim() || 'Break') + ' ' + formatScheduleTime(b.startTime) + '–' + formatScheduleTime(b.endTime)),
         ...days.map((na) => {
             const start = formatDate(na.during?.start);
             const end = na.during?.end ? formatDate(na.during.end) : start;
@@ -419,7 +390,7 @@ export const PeriodBlock = ({
         site: (siteId ? locations.find((location) => location.id === siteId) : undefined) ?? sharedZoneSite(locations),
         organization: wpOrganization.current ?? undefined,
     }), { start: horizonStart, end: horizonEnd });
-    const availSummary = isNew ? '' : getAvailabilitySummary({ availableTime: summaryAvailableTime } as PractitionerRole, siteClock);
+    const availSummary = isNew ? '' : formatScheduleHours(summaryAvailableTime, siteClock);
     const timeOffSummary = isNew ? '' : getTimeOffSummary(getScheduleBreaks(schedule), scheduleAvailability.notAvailable);
     const headerLocationLabel =
         getScheduleLocationReference(schedule)?.display?.trim() ||
@@ -1158,7 +1129,7 @@ const ManageScheduleModal = ({
 
             const day = (entry.daysOfWeek ?? [])[0];
             return `${DAY_LABELS[day] ?? day ?? 'That day'} opens and closes at the same time `
-                + `(${formatTimeStr(entry.availableStartTime)}). Give it real hours, or turn the day off.`;
+                + `(${formatScheduleTime(entry.availableStartTime)}). Give it real hours, or turn the day off.`;
         }
         return null;
     };

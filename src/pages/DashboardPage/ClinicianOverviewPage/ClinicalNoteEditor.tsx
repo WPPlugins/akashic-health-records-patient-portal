@@ -31,6 +31,8 @@ import { DocumentReferenceModal } from '../../../modals/DocumentReferenceModal';
 import { usePatientServiceContext } from '../../../services/PatientService';
 import { CheckTheNote } from './CheckTheNote';
 import { useFrequentRecordItems } from './useFrequentRecordItems';
+import { RecordVitalsSheet } from './RecordVitalsSheet';
+import { vitalsVisit } from '../../../utils/vitalsVisit';
 
 const SAVE_LABEL: Record<NoteSaveStatus, React.ReactNode> = {
   saving: <span className="inline-flex items-center gap-1 text-ink-muted"><Loader2 className="w-3 h-3 animate-spin" />Saving note to the patient's record…</span>,
@@ -67,7 +69,7 @@ const DRAFT_LABEL: Record<NoteDraftStatus, React.ReactNode> = {
   idle: <span className="inline-flex items-center gap-1 text-ink-muted"><PencilLine className="w-3 h-3" />Draft · not in the patient's record</span>,
 };
 
-interface Props { patient?: Patient; encounter?: Encounter; }
+interface Props { patient?: Patient; encounter?: Encounter; onVitalsSaved?: () => void; }
 
 // The document form files to the patient the page has open, so it opens only when that is this note's patient.
 const AddDocumentFor: React.FC<{ patient: Patient; encounter?: Encounter; onClose: () => void }> = ({ patient, encounter, onClose }) => {
@@ -86,7 +88,7 @@ const AddDocumentFor: React.FC<{ patient: Patient; encounter?: Encounter; onClos
 const DRAFT_CLEANUP_ATTEMPTS = 3;
 type OwedCleanup = { jobId: string; working: boolean; attempts: number; why: 'unconfirmed' | 'already-saved' };
 
-export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
+export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter, onVitalsSaved }) => {
   // WHERE AN OPENED ITEM BELONGS. This editor is not remounted when the practice, patient or visit changes, so an
   // item is held with the place it was opened in and is open only while that place holds: a form opened for one is
   // never shown, or filed, as another's.
@@ -144,6 +146,10 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
   // the same overlay, the same required rule, the same write - it simply has nothing prefilled.
   const [chosen, setChosen] = useState<{ proposal: RecordProposal; openedIn: string } | undefined>();
   const [documentOpenedIn, setDocumentOpenedIn] = useState<string | undefined>();
+  const [vitalsOpen, setVitalsOpen] = useState(false);
+  const recordingVisit = !finishing && !loadFailed && encounter?.status === 'in-progress'
+    ? vitalsVisit(encounter, patient?.id, encounter.id)
+    : undefined;
   // A DEPARTURE RETIRES WHAT WAS OPEN. Hiding an opening while elsewhere is not enough: coming back to the same
   // practice, patient and visit would match it again and revive the old form. So leaving retires both selections, in
   // the render that sees the change, and returning asks for a new choice.
@@ -152,7 +158,9 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
     setOpeningsFor(openedIn);
     setChosen(undefined);
     setAddingId(undefined);
+    setVitalsOpen(false);
   }
+  if (vitalsOpen && !recordingVisit) setVitalsOpen(false);
   // Filed and offering suggestions: the note compacts to leave them room.
   const filed = status === 'saved' && recordProposals.attempted;
 
@@ -444,6 +452,11 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
             ? <span className="inline-flex items-center gap-1 text-faint"><Loader2 className="w-3 h-3 animate-spin" />Loading the saved note…</span>
             : status === 'unsaved' && draftStatus !== 'idle' ? DRAFT_LABEL[draftStatus] : SAVE_LABEL[status]}
         </div>
+        {recordingVisit && (
+          <button type="button" className="btn btn-blue-tonal" onClick={() => setVitalsOpen(true)}>
+            Record vitals
+          </button>
+        )}
         {/* As the deck draws it: once the note is in the record, the row says whose note for which visit and
             there is nothing left to press. An edit after that makes it a draft again, and Save returns. */}
         {status === 'saved' ? (
@@ -552,6 +565,7 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
           <AddSomethingElse
             mostAdded={frequent.mostAdded}
             onAddDocument={patient ? () => setDocumentOpenedIn(openedIn) : undefined}
+            onRecordVitals={recordingVisit ? () => setVitalsOpen(true) : undefined}
             onChoose={(kind, prefilled) => {
               const picked = Object.values(prefilled)[0] as { display?: string } | undefined;
 
@@ -570,6 +584,10 @@ export const ClinicalNoteEditor: React.FC<Props> = ({ patient, encounter }) => {
             }}
           />
         </AddAnythingElse>
+      )}
+
+      {recordingVisit && vitalsOpen && (
+        <RecordVitalsSheet open onOpenChange={setVitalsOpen} patient={patient} encounter={recordingVisit} rowKey="visit" onSaved={onVitalsSaved} />
       )}
 
       {/* Mounted only while open, and only for the visit it was opened in. */}

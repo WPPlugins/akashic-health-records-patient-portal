@@ -13,6 +13,7 @@ import { isAllergyPlaceholder, mixedAllergyName } from "./allergyPlaceholder";
 import { requestMeaning, requestMeaningOn, todayKey, statementMeaning, statementSource } from "./medicationMeaning";
 import { twinKindWords } from "./conditionKind";
 import { groupConditionConcepts, groupConditionRecords } from "./conditionDisplayGroups";
+import { isFromAnotherHealthSystem } from "./personalRecordSource";
 import { formatFhirCodeableConcept } from "./fhirCodeableConcept";
 import { codeableStatusLabel } from "./fhirStatusVocabulary";
 import { formatDate, partialDateWords } from "./dateUtils";
@@ -131,15 +132,40 @@ export const allergyRows = (allergies: readonly AllergyIntolerance[]): SummaryRo
             };
         });
 
+// The patient card can share a printed heading across coding systems while each original keeps its own details and link.
+const groupImportedConditionTitles = (groups: Condition[][]): Condition[][] => {
+    const byTitle = new Map<string, Condition[]>();
+    const headings: Condition[][] = [];
+    for (const group of groups) {
+        const subject = group[0].subject?.reference;
+        const title = formatFhirCodeableConcept(group[0].code);
+        if (!subject || !title || !group.every(condition => condition.subject?.reference === subject && isFromAnotherHealthSystem(condition))) {
+            headings.push(group);
+            continue;
+        }
+        const key = JSON.stringify([subject, title]);
+        const matching = byTitle.get(key);
+        if (matching) {
+            matching.push(...group);
+        } else {
+            const heading = [...group];
+            byTitle.set(key, heading);
+            headings.push(heading);
+        }
+    }
+    return headings;
+};
+
 /** Conditions a patient still has. They OPEN - a condition is the `About` facet's own subject. */
-export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] => {
+export const conditionRows = (conditions: readonly Condition[], groupImportedByTitle = false): SummaryRow[] => {
     const current = conditions.filter(isCurrent);
     const rowOf = (condition: Condition, sharedTitle?: string): SummaryRow => {
         const name = formatFhirCodeableConcept(condition.code);
         const since = monthAndYear(condition.onsetDateTime ?? condition.recordedDate);
         const who = condition.recorder?.display?.trim() || condition.asserter?.display?.trim();
         // Two current conditions with one name (a problem-list entry and its visit diagnosis) say which is which.
-        const kind = twinKindWords(condition, current, (each) => textOf(each.code));
+        const kind = twinKindWords(condition, current, (each) => groupImportedByTitle
+            ? formatFhirCodeableConcept(each.code) : textOf(each.code));
         const clinical = sharedTitle ? codeableStatusLabel(condition.clinicalStatus) : undefined;
         const verification = sharedTitle && condition.verificationStatus?.coding?.[0]?.code !== "confirmed"
             ? codeableStatusLabel(condition.verificationStatus) : undefined;
@@ -155,7 +181,8 @@ export const conditionRows = (conditions: readonly Condition[]): SummaryRow[] =>
                 : undefined,
         };
     };
-    return groupConditionConcepts(groupConditionRecords(current)).map(group => {
+    const groups = groupConditionConcepts(groupConditionRecords(current));
+    return (groupImportedByTitle ? groupImportedConditionTitles(groups) : groups).map(group => {
         if (group.length === 1) return rowOf(group[0]);
         const title = group.map(condition => formatFhirCodeableConcept(condition.code)).find(Boolean) || "Condition";
         return {
@@ -315,6 +342,7 @@ export const vaccinationsDue = (
 export const healthSummary = (input: {
     allergies: readonly AllergyIntolerance[];
     conditions: readonly Condition[];
+    groupImportedConditionsByTitle?: boolean;
     medications: readonly MedicationRequest[];
     /** Reported use: read alongside the prescriptions, since either alone is not the medicines section. */
     medicationStatements: readonly MedicationStatement[];
@@ -329,7 +357,7 @@ export const healthSummary = (input: {
     devicesFailed?: boolean;
 }): SummarySection[] => [
     { key: "allergies", label: "Allergies", rows: allergyRows(input.allergies), emptyTitle: "No allergies recorded" },
-    { key: "conditions", label: "Conditions", rows: conditionRows(input.conditions), opens: true },
+    { key: "conditions", label: "Conditions", rows: conditionRows(input.conditions, input.groupImportedConditionsByTitle), opens: true },
     {
         key: "medications",
         label: "Current prescriptions and reported use",

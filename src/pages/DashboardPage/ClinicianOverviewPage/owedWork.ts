@@ -238,7 +238,7 @@ export const deriveOwedWork = (
             // "Awaiting your reply", never "unread" - design §7 deletes unread as the signal. A message
             // you read and did not answer is still owed, and an unread count goes quiet exactly while the
             // work piles up.
-            label: messages === 1 ? 'Message awaiting your reply' : 'Messages awaiting your reply',
+            label: messages === 1 ? 'conversation awaiting your reply' : 'conversations awaiting your reply',
         });
     }
 

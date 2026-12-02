@@ -16,11 +16,13 @@ export const UpcomingBill = ({ subscription, rows, timeZone, billCredits, checki
     onCheckCredits?: () => void;
 }) => {
     const nextBill = subscription?.nextChargeAt && !subscription.cancelAtPeriodEnd ? subscription : null;
+    const seatCharge = billCredits?.state === 'ready' ? billCredits.clinicianSeatChargeCents ?? 0 : 0;
+    const seatNet = billCredits?.state === 'ready' ? billCredits.clinicianSeatNetCents : undefined;
     const hasCredit = billCredits?.state === 'ready'
         && (billCredits.pendingCreditCents > 0 || billCredits.availableCreditCents > 0 || billCredits.clinicianSeatCreditCents > 0);
-    if (!nextBill && !hasCredit && !checkingCredits && billCredits?.state !== 'unavailable') return null;
+    if (!nextBill && !hasCredit && !seatCharge && !checkingCredits && billCredits?.state !== 'unavailable') return null;
     const included = rows.filter(row => row.quantity > 0).map(row => row.name);
-    const title = nextBill ? 'Upcoming bill' : 'Credits';
+    const title = nextBill ? 'Upcoming bill' : seatCharge ? 'Bill adjustments' : 'Credits';
     return <section className="mt-6 rounded-lg border border-border bg-card p-5" aria-label={title}>
         <h3 className="font-semibold text-ink-strong">{title}</h3>
         {nextBill && <>
@@ -32,8 +34,15 @@ export const UpcomingBill = ({ subscription, rows, timeZone, billCredits, checki
         {checkingCredits ? <p className="mt-2 text-sm" role="status">Checking your credits…</p>
             : billCredits?.state === 'unavailable' ? <p className="mt-2 text-sm">We could not check your credits. Try again.</p>
                 : billCredits?.state === 'ready' && <div className="mt-2 space-y-1 text-sm">
-                    {billCredits.pendingCreditCents > 0 && <p>Pending credit: {formatMoney(billCredits.pendingCreditCents)}. This will reduce a future bill.</p>}
-                    {billCredits.clinicianSeatCreditCents > 0 && <p>Your clinician seat changes include a {formatMoney(billCredits.clinicianSeatCreditCents)} credit.</p>}
+                    {seatCharge > 0 && <p>Clinician seat charges for part of the billing period: {formatMoney(seatCharge)}.</p>}
+                    {seatNet !== undefined && seatNet > 0 && seatNet < seatCharge && (
+                        <p>Net charge from clinician seat changes: {formatMoney(seatNet)} after seat credits.</p>
+                    )}
+                    {seatNet === 0 && seatCharge > 0 && <p>Clinician seat credits fully offset these charges.</p>}
+                    {billCredits.clinicianSeatCreditCents > 0 && (
+                        <p>Net credit from clinician seat changes: {formatMoney(billCredits.clinicianSeatCreditCents)}. This is part of the pending bill calculation.</p>
+                    )}
+                    {billCredits.pendingCreditCents > 0 && <p>Pending bill credit: {formatMoney(billCredits.pendingCreditCents)} after all pending charges and credits.</p>}
                     {billCredits.availableCreditCents > 0 && <p>Available credit: {formatMoney(billCredits.availableCreditCents)}.</p>}
                 </div>}
         {onCheckCredits && <button type="button" className="btn btn-blue-ghost mt-2" disabled={checkingCredits} onClick={onCheckCredits}>Check credits</button>}

@@ -24,6 +24,7 @@ import {
     DialogTitle,
 } from '../../../../components/ui/dialog';
 import CoveragePage from '../CoveragePage/CoveragePage';
+import { stediPayerSearchPath } from '../CoveragePage/StediPayerSearch';
 import {
     AlertDialog,
     AlertDialogContent,
@@ -160,6 +161,8 @@ const CoverageListPage = ({ billingPatient }: { billingPatient?: Patient } = {})
     const clearinghouse = currentChoice?.clearinghouse ?? undefined;
     const editClaimMdPayer = canEditPayer && clearinghouse === 'claim-md';
     const editStediPayer = Boolean(canEditPayer && insuranceEnabled);
+    const payerSearchPractice = editStediPayer && !editClaimMdPayer
+        && mayCall('GET', stediPayerSearchPath) === true ? organizationId : undefined;
     const productEligibility = hasProductEligibility
         && (clearinghouse === 'claim-md' || (clearinghouse === 'stedi' && insuranceEnabled && !environment.inSandboxMode));
     const closeOverlay = () => {
@@ -528,8 +531,8 @@ const CoverageListPage = ({ billingPatient }: { billingPatient?: Patient } = {})
                             {showClearinghouseHint && (
                                 <p className="ak-field-help">
                                     {userRole === USER_ROLES.ADMIN && mayCall('PUT', insuranceClearinghousePath) === true
-                                        ? 'Choose a clearinghouse in Billing settings to check eligibility.'
-                                        : 'Ask a practice administrator to choose an insurance clearinghouse in Billing settings.'}
+                                        ? 'Choose a clearinghouse in Admin → Billing → Pricing options → Settings to check eligibility.'
+                                        : 'Ask a practice administrator to choose a clearinghouse in Admin → Billing → Pricing options → Settings.'}
                                 </p>
                             )}
                             {shown.map((coverage: Coverage) => {
@@ -689,7 +692,7 @@ const CoverageListPage = ({ billingPatient }: { billingPatient?: Patient } = {})
                         <CoveragePage key={JSON.stringify([organizationId, patientState?.id, overlayId])}
                             coverageId={overlayId} onExit={closeOverlay} onSaved={afterSave} overlay
                             editClaimMdPayer={editClaimMdPayer}
-                            editStediPayer={editStediPayer}
+                            editStediPayer={editStediPayer} payerSearchPractice={payerSearchPractice}
                             suggestTestPayer={editStediPayer && !editClaimMdPayer && overlayId === testFixture?.coverageId} />
                     )}
                 </DialogContent>

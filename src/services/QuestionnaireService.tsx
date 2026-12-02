@@ -169,7 +169,10 @@ export const useQuestionnaireService = () => {
         displayCategory: 'http://hl7.org/fhir/questionnaire-display-category'
     };
 
-    const fetchQuestionnaires = useCallback(async (pageSize: number = 10, page?: string, searchTerm?: string): Promise<Bundle<Questionnaire>> => {
+    const fetchQuestionnaires = useCallback(async (
+        pageSize: number = 10, page?: string, searchTerm?: string, transport?: SaveTransport & { organizationId?: string },
+    ): Promise<Bundle<Questionnaire>> => {
+        const organizationId = transport?.organizationId ?? wpOrganization.current?.id;
         return fetchAllPagesAsBundle<Questionnaire>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -188,11 +191,11 @@ export const useQuestionnaireService = () => {
             }
 
             params.append('_tag', `${TAG_SYSTEMS.QUESTIONNAIRE}|${TAG_CODES.QUESTIONNAIRE}`);
-            params.append('_tag', `${TAG_SYSTEMS.ORGANIZATION}|${wpOrganization.current?.id}`);
+            params.append('_tag', `${TAG_SYSTEMS.ORGANIZATION}|${organizationId}`);
 
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Questionnaire>>(`${API_URL}/Questionnaire?${params.toString()}`);
+            return get<Bundle<Questionnaire>>(`${API_URL}/Questionnaire?${params.toString()}`, transport);
         });
     }, [get]);
 

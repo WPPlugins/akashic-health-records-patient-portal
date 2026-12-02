@@ -224,7 +224,7 @@ const PatientTimeWindowRequest = ({
           <p className="self-booking-practice px-2">{practice.name}</p>
         )}
         <p className="ahr-field-help self-booking-emergency px-2 pb-2">
-          If emergency, call 911 or go to nearest emergency room.
+          In an emergency, call 911 or go to the nearest emergency room.
         </p>
       </div>
       <div className="space-y-4 p-2">

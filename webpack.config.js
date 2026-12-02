@@ -37,7 +37,8 @@ try {
 }
 const stack = process.env.AKASHIC_STACK;
 // The client version the API is told on every request (src/config/clientManifest.ts).
-const clientVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+const { version: clientVersion, apiContract } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+if (apiContract !== 1) throw new Error('The WordPress build supports application API contract v1.');
 
 export default {
     ...defaultConfig,
@@ -70,12 +71,14 @@ export default {
                 compiler.hooks.thisCompilation.tap('AkashicStack', (compilation) => {
                     compilation.hooks.processAssets.tap(
                         { name: 'AkashicStack', stage: webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL },
-                        () => compilation.emitAsset(
-                            'akashic-stack.php',
-                            new webpack.sources.RawSource(
+                        () => {
+                            compilation.emitAsset('akashic-stack.php', new webpack.sources.RawSource(
                                 `<?php return '${/^[a-z]+$/.test(stack ?? '') ? stack : ''}';\n`,
-                            ),
-                        ),
+                            ));
+                            compilation.emitAsset('akashic-api-contract.php', new webpack.sources.RawSource(
+                                `<?php return ${apiContract};\n`,
+                            ));
+                        },
                     );
                 });
             },

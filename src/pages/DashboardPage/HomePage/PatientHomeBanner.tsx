@@ -7,6 +7,7 @@ import {
   chooseBannerOccupant,
   offersMessageAction,
   recordImportOfferEligible,
+  type BannerOccupant,
   type UrgentNotice,
 } from "./patientHomeBanner.ts";
 import { usePatientUrgentNotice } from "./usePatientUrgentNotice.ts";
@@ -73,7 +74,7 @@ const SetupBanner = ({
       >
         <span className="min-w-0 flex-1">
           <span className="block text-[13px] font-medium leading-tight text-ink-strong">
-            Finish setting up · {completedCount} of {totalCount} done
+            Finish setting up · {completedCount} of {totalCount} setup steps done
           </span>
           {next && !expanded && (
             <span className="mt-0.5 block text-[13px] leading-snug text-ink-muted">
@@ -219,7 +220,7 @@ const UrgentBanner = ({ notice, canMessage, onOpenTask }: { notice: UrgentNotice
 
 /** The slot. One occupant, chosen by `chooseBannerOccupant` - never by two components each deciding. */
 // `canMessage` is false for a signed-in 12-17 patient: messaging is 18+, so no message action shows.
-export const PatientHomeBanner = ({ canMessage = true }: { canMessage?: boolean } = {}) => {
+export const PatientHomeBanner = ({ canMessage = true, occupant }: { canMessage?: boolean; occupant?: BannerOccupant } = {}) => {
   // Held above the occupant: sending the urgent form ends the notice, and the open form with its
   // "saved" message must not close with it.
   const [openTaskId, setOpenTaskId] = useState<string>();
@@ -230,10 +231,17 @@ export const PatientHomeBanner = ({ canMessage = true }: { canMessage?: boolean 
       taskId={openTaskId}
     />
   );
-  return <><BannerSlot canMessage={canMessage} onOpenTask={setOpenTaskId} />{taskDialog}</>;
+  return <>
+    {occupant
+      ? <BannerSlot occupant={occupant} canMessage={canMessage} onOpenTask={setOpenTaskId} />
+      : <ReadBannerSlot canMessage={canMessage} onOpenTask={setOpenTaskId} />}
+    {taskDialog}
+  </>;
 };
 
-const BannerSlot = ({ canMessage, onOpenTask }: { canMessage: boolean; onOpenTask: (taskId: string) => void }) => {
+type BannerActions = { canMessage: boolean; onOpenTask: (taskId: string) => void };
+
+const ReadBannerSlot = (actions: BannerActions) => {
   // The three approved triggers, read from records the product already holds.
   const urgent = usePatientUrgentNotice();
 
@@ -252,15 +260,16 @@ const BannerSlot = ({ canMessage, onOpenTask }: { canMessage: boolean; onOpenTas
   const gate = useMountedFirstSignInGateStatus();
   const offer = recordImportOfferEligible({ personalHost: isOrglessPatientsHost(), gate, setup: summary });
 
-  const occupant = chooseBannerOccupant(urgent, summary, offer);
+  return <BannerSlot {...actions} occupant={chooseBannerOccupant(urgent, summary, offer)} otherwise={chooseBannerOccupant(undefined, summary)} />;
+};
 
+const BannerSlot = ({ occupant, otherwise, canMessage, onOpenTask }: BannerActions & { occupant: BannerOccupant; otherwise?: BannerOccupant }) => {
   if (occupant.kind === "urgent") return <UrgentBanner notice={occupant.notice} canMessage={canMessage} onOpenTask={onOpenTask} />;
   if (occupant.kind === "records-offer") {
     // Put off, or with no account to key that to, the slot falls back to what it would otherwise hold.
-    const otherwise = chooseBannerOccupant(undefined, summary);
     return (
       <RecordImportOfferSlot
-        otherwise={otherwise.kind === "setup" ? (
+        otherwise={otherwise?.kind === "setup" ? (
           <SetupBanner
             tasks={otherwise.summary.tasks}
             completedCount={otherwise.summary.completedCount}

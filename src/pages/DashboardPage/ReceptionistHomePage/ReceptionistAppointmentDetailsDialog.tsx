@@ -43,6 +43,7 @@ import {
 } from "../../../components/ui/tabs.tsx";
 import { VisitInvitationPanel } from "../../../components/VisitInvitation/VisitInvitationPanel.tsx";
 import RecordAuthorizationDialog from "../../../components/RecordAuthorizationDialog/RecordAuthorizationDialog.tsx";
+import { QuestionnaireTaskAssignmentModal } from "../../../components/QuestionnaireTaskAssignmentModal/QuestionnaireTaskAssignmentModal";
 import { ORG_AGREEMENT_ORDER } from "../../../components/OrgAgreements/orgAgreements";
 import {
   AKASHIC_TASK_STATUS_REASON_SYSTEM,
@@ -55,7 +56,8 @@ import {
   PATIENT_UNABLE_TO_COMPLETE_CODE,
 } from "../../../services/TaskService.tsx";
 import { getAppointmentLocationName } from "../../../utils/appointmentLocation.ts";
-import { resolveBookingTimeZone, viewerZoneLabelFor } from "../../../utils/practiceTimezone.ts";
+import { appointmentWhere } from "../AppointmentsPage/appointmentWhere";
+import { locationTimeZoneOf, resolveBookingTimeZone, viewerZoneLabelFor } from "../../../utils/practiceTimezone.ts";
 import { useAuthServiceContext } from "../../../services";
 import { useOptionalStaffPermissionServiceContext } from "../../../services/StaffPermissionService";
 import { hostPractitionerOf } from "../../../utils/booking/busyTimes";
@@ -181,10 +183,6 @@ const ACTIVE_APPOINTMENT_STATUSES = new Set<Appointment["status"]>([
   "checked-in",
   "waitlist",
 ]);
-
-// WHAT THE VISIT IS FOR, from the one shared helper - see utils/appointmentSubject. The second of three
-// local copies of the same idea, all of which showed the routine default in the place the service belongs.
-const getAppointmentTypeDisplay = (appointment: Appointment) => appointmentSubjectLine(appointment);
 
 const getAppointmentStatusDisplay = (status?: Appointment["status"]) => {
   switch (status) {
@@ -486,7 +484,13 @@ export default function ReceptionistAppointmentDetailsDialog({
   cancelledResave,
 }: ReceptionistAppointmentDetailsDialogProps) {
   // For deciding whether these times need a timezone label - see zoneLabelFor below.
-  const { wpOrganization, currentUser } = useAuthServiceContext();
+  const { wpOrganization, currentUser, userRole, USER_ROLES } = useAuthServiceContext();
+  const [formAssignmentVisit, setFormAssignmentVisit] = useState<string>();
+  const [assignedFormVisit, setAssignedFormVisit] = useState<string>();
+  useEffect(() => {
+    setFormAssignmentVisit(undefined);
+    setAssignedFormVisit(undefined);
+  }, [open, appointment?.id, wpOrganization.current?.id, currentUser?.fhir?.id, userRole]);
   const permissions = useOptionalStaffPermissionServiceContext();
   const { locationsList } = useFhirLocations();
   // The practitioner half needs no fetch - the reference resolves against records this page already
@@ -510,32 +514,40 @@ export default function ReceptionistAppointmentDetailsDialog({
     (Boolean(permissions?.canManage("schedules")) && permissions?.schedulesScope === "all")
     || host === currentUser?.fhir?.id);
 
+  // Match the server's appointment clock. A video room can precede the site on the same visit.
+  const visitZoneFor = (appt: Appointment | undefined): string | null => {
+    const site = appt?.participant
+      ?.map((p) => p.actor?.reference)
+      .filter((ref): ref is string => ref?.startsWith("Location/") === true)
+      .map((ref) => locationsList.find((loc) => loc.id === ref.slice("Location/".length)))
+      .find((location) => locationTimeZoneOf(location));
+    return resolveBookingTimeZone({ site, organization: wpOrganization.current });
+  };
+
   // Each visit names the viewer's clock at its own instant, including historical visits.
   const zoneLabelFor = (appt: Appointment | undefined): string | null => {
     if (!appt?.start || Number.isNaN(Date.parse(appt.start))) return null;
-    const siteId = appt.participant
-      ?.map((p) => p.actor?.reference)
-      .find((ref) => ref?.startsWith("Location/"))
-      ?.split("/")[1];
-    return viewerZoneLabelFor(
-      new Date(appt.start),
-      resolveBookingTimeZone({
-        site: siteId ? locationsList.find((loc) => loc.id === siteId) : undefined,
-        organization: wpOrganization.current ?? undefined,
-      }),
-    ) ?? new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+    return viewerZoneLabelFor(new Date(appt.start), visitZoneFor(appt))
+      ?? new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
       .formatToParts(new Date(appt.start)).find(part => part.type === 'timeZoneName')?.value ?? null;
   };
   const [activeAppointmentTab, setActiveAppointmentTab] =
     useState<AppointmentHistoryTab>("upcoming");
-  // Cancelling emails the patient and cannot be undone here, so it is asked once before it is saved.
-  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [statusToConfirm, setStatusToConfirm] = useState<"cancelled" | "fulfilled" | null>(null);
+  const appointmentIdentity = appointment?.id ||
+    `${appointment?.start || "no-start"}:${appointment?.end || "no-end"}`;
   useEffect(() => {
-    setConfirmingCancel(initialCancel && staffMayCancel(appointment) && !statusUnknown && !statusStale && !statusUpdating);
-  }, [appointment?.id, open, initialCancel]);
+    setStatusToConfirm(open && initialCancel && staffMayCancel(appointment) && !statusUnknown && !statusStale && !statusUpdating
+      ? "cancelled"
+      : null);
+  }, [appointmentIdentity, open, initialCancel]);
   useEffect(() => {
-    if (!staffMayCancel(appointment) || statusUnknown || statusStale || statusUpdating) setConfirmingCancel(false);
-  }, [appointment?.status, statusUnknown, statusStale, statusUpdating]);
+    if (statusUnknown || statusStale || statusUpdating) {
+      setStatusToConfirm(null);
+    } else {
+      setStatusToConfirm((current) => current === "cancelled" && staffMayCancel(appointment) ? current : null);
+    }
+  }, [appointment?.status, appointment?.start, statusUnknown, statusStale, statusUpdating]);
   const [visibleUpcomingCount, setVisibleUpcomingCount] = useState(
     APPOINTMENT_HISTORY_PAGE_SIZE,
   );
@@ -544,8 +556,6 @@ export default function ReceptionistAppointmentDetailsDialog({
   );
   const paginationLockRef = useRef(false);
   const statusFieldRef = useRef<HTMLDivElement | null>(null);
-  const appointmentIdentity = appointment?.id ||
-    `${appointment?.start || "no-start"}:${appointment?.end || "no-end"}`;
 
   useEffect(() => {
     if (!open) return;
@@ -672,6 +682,14 @@ export default function ReceptionistAppointmentDetailsDialog({
   if (!appointment) return null;
 
   const patient = resolveAppointmentPatientLabel(appointment, patientNames);
+  const patientId = appointmentPatientId(appointment);
+  const canAssignForm = patientId && appointment.id && appointment.start &&
+    Date.parse(appointment.start) > Date.now() &&
+    (appointment.status === "booked" || appointment.status === "pending" || appointment.status === "proposed") &&
+    visitState(appointment.status, visitStatus) === "booking" &&
+    [USER_ROLES.PRACTITIONER, USER_ROLES.RECEPTIONIST].includes(userRole as string);
+  const assignmentOpen = open && canAssignForm && formAssignmentVisit === appointment.id;
+  const formAssigned = open && assignedFormVisit !== undefined && assignedFormVisit === appointment.id;
   const preferredAvailability = formatPreferredAvailability(appointment);
   // A time-window request is not placed yet: no practitioner or time has been chosen, by design.
   const awaitingPlacement = !appointment.start && Boolean(preferredAvailability);
@@ -681,19 +699,13 @@ export default function ReceptionistAppointmentDetailsDialog({
     practitionersList,
     awaitingPlacement ? NOT_CHOSEN : "Unknown practitioner",
   );
-  const appointmentType = getAppointmentTypeDisplay(appointment);
-  // follow-on. Deliberately given NO organization fallback - see the render site below.
+  // Deliberately given no organization fallback.
   const appointmentLocation = getAppointmentLocationName(appointment, undefined, locationsList);
+  const isVideoVisit = (visit: Appointment) => appointmentWhere(visit, locationsList, true)?.virtual === true;
+  const videoVisit = isVideoVisit(appointment);
+  const appointmentType = appointmentSubjectLine(appointment, { deskVideo: videoVisit });
   const viewerZoneLabel = zoneLabelFor(appointment);
-  const visitSiteId = appointment.participant
-    ?.map((p) => p.actor?.reference)
-    .find((ref) => ref?.startsWith("Location/"))
-    ?.split("/")[1];
-  // The visit's own clock decides its day, as the server does.
-  const visitTimeZone = resolveBookingTimeZone({
-    site: visitSiteId ? locationsList.find((loc) => loc.id === visitSiteId) : undefined,
-    organization: wpOrganization.current ?? undefined,
-  });
+  const visitTimeZone = visitZoneFor(appointment);
   const reasonText = bookingReasonOf(appointment);
   // A time-window request has no slot - it can't be confirmed in place; route it to the edit form so
   // the receptionist can place a practitioner + time before it becomes booked.
@@ -777,8 +789,12 @@ export default function ReceptionistAppointmentDetailsDialog({
       value={value}
       onValueChange={(next) => {
         if (isCancelledStatusChange(appointment, next as ReceptionistAppointmentStatus)) return;
-        setConfirmingCancel(next === "cancelled");
-        if (next !== "cancelled") onStatusChange(next as ReceptionistAppointmentStatus);
+        if (next === "cancelled" || (next === "fulfilled" && receptionistStatus !== "fulfilled")) {
+          setStatusToConfirm(next);
+          return;
+        }
+        setStatusToConfirm(null);
+        if (next !== "fulfilled") onStatusChange(next as ReceptionistAppointmentStatus);
       }}
       disabled={disabled}
     >
@@ -912,7 +928,7 @@ export default function ReceptionistAppointmentDetailsDialog({
                 </div>
 
                 <div className="ahr-receptionist-appointment-history-row__details">
-                  <strong>{getAppointmentTypeDisplay(patientAppointment)}</strong>
+                  <strong>{appointmentSubjectLine(patientAppointment, { deskVideo: isVideoVisit(patientAppointment) })}</strong>
                   <span>{appointmentPractitioner}</span>
                 </div>
 
@@ -940,21 +956,35 @@ export default function ReceptionistAppointmentDetailsDialog({
     );
   };
 
-  // Both views that offer a status choice show this, so Cancelled is never a dead choice.
-  const cancelConfirm = confirmingCancel && (
+  const statusConfirmation = statusToConfirm === "cancelled" ? (
     <div className="ak-notice ahr-rx__alert" role="alertdialog" aria-label="Cancel this visit?">
       <div>
         <p className="ahr-rx__alert-title">Cancel this visit?</p>
         <p className="ahr-rx__alert-text">The patient may receive a cancellation email. This visit cannot be restored after cancellation. Who asked to cancel?</p>
         <div className="flex flex-wrap gap-2 mt-2">
-          <button type="button" className="btn btn-red-sm" onClick={() => { setConfirmingCancel(false); onStatusChange("cancelled", "patient"); }}>
+          <button type="button" className="btn btn-red-sm" onClick={() => { setStatusToConfirm(null); onStatusChange("cancelled", "patient"); }}>
             The patient
           </button>
-          <button type="button" className="btn btn-red-sm" onClick={() => { setConfirmingCancel(false); onStatusChange("cancelled", "practice"); }}>
+          <button type="button" className="btn btn-red-sm" onClick={() => { setStatusToConfirm(null); onStatusChange("cancelled", "practice"); }}>
             The practice
           </button>
-          <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setConfirmingCancel(false)}>
+          <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setStatusToConfirm(null)}>
             Keep it
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : statusToConfirm === "fulfilled" && (
+    <div className="ak-notice ahr-rx__alert" role="alertdialog" aria-label="Mark this visit completed?">
+      <div>
+        <p className="ahr-rx__alert-title">Mark this visit completed?</p>
+        <p className="ahr-rx__alert-text">Confirm that this visit took place.</p>
+        <div className="flex flex-wrap gap-2 mt-2">
+          <button type="button" className="btn btn-blue-sm" onClick={() => { setStatusToConfirm(null); onStatusChange("fulfilled"); }}>
+            Mark completed
+          </button>
+          <button type="button" className="btn btn-blue-ghost-sm" onClick={() => setStatusToConfirm(null)}>
+            Keep current status
           </button>
         </div>
       </div>
@@ -970,7 +1000,7 @@ export default function ReceptionistAppointmentDetailsDialog({
     >
       <span className="ak-label ahr-rx__label">Appointment status</span>
       {statusSelect(statusUnknown ? "" : receptionistStatus, statusUpdating || statusUnknown || statusStale, "Appointment status")}
-      {cancelConfirm}
+      {statusConfirmation}
       {statusUnknown ? (
         alert(
           "Could not check the change",
@@ -993,7 +1023,7 @@ export default function ReceptionistAppointmentDetailsDialog({
         </div>
       ) : cancelled ? (!needsChecking && <CancelledAppointmentNotice />) : (
         <p className="ahr-rx__note ahr-receptionist-appointment-status-field__hint">
-          Your choice saves right away, except Cancelled, which asks first. The board updates once it is saved.
+          Completed and Cancelled ask for confirmation. Other changes save right away.
         </p>
       )}
       {needsChecking && (
@@ -1018,7 +1048,7 @@ export default function ReceptionistAppointmentDetailsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="ahr-receptionist-appointment-dialog">
         <DialogHeader className="ahr-rx__head">
-          <DialogTitle>Appointment Details</DialogTitle>
+          <DialogTitle>{videoVisit ? "Video visit details" : "Appointment details"}</DialogTitle>
           <DialogDescription className="sr-only">
             {patient} · {appointmentType}
           </DialogDescription>
@@ -1079,13 +1109,13 @@ export default function ReceptionistAppointmentDetailsDialog({
                 `Nothing was saved. The appointment is still ${lastSavedLabel}.`,
                 onRetryStatus && appointment.status !== "cancelled" ? {
                   label: requestedIsCheckIn ? "Retry check-in" : "Retry",
-                  onClick: () => { setConfirmingCancel(false); onRetryStatus(); },
+                  onClick: () => { setStatusToConfirm(null); onRetryStatus(); },
                 } : undefined,
               )}
               <div className="ahr-rx__field">
                 <span className="ak-label ahr-rx__label">Requested status</span>
                 {statusSelect(requestedStatus as string, false, "Requested status")}
-                {cancelConfirm}
+                {statusConfirmation}
                 <p className="ahr-rx__note">Last saved status: {lastSavedLabel}</p>
               </div>
             </>
@@ -1093,8 +1123,6 @@ export default function ReceptionistAppointmentDetailsDialog({
 
           {view === "details" && (
             <>
-              {statusDetails}
-
               {checkout && (
                 <section className="ahr-rx__section" aria-labelledby="appointment-checkout-heading">
                   <h4 id="appointment-checkout-heading" className="ahr-rx__heading">Checkout</h4>
@@ -1132,6 +1160,8 @@ export default function ReceptionistAppointmentDetailsDialog({
                   </div>
                 </section>
               )}
+              {statusDetails}
+
               {cancelled && cancelledResave && Boolean(canCloseVisitRecords || cancelledResave.saving || cancelledResave.error
                 || cancelledResave.note?.length || cancelledResave.visitRecordLine) && (
                 <section className="ahr-rx__section" aria-labelledby="appointment-resave-heading">
@@ -1193,6 +1223,41 @@ export default function ReceptionistAppointmentDetailsDialog({
                     <span className="ahr-rx__count">{completedTaskCount} of {confirmedTaskCount}{confirmedTaskCount < listedTasks.length ? " checked tasks" : ""} complete for this patient</span>
                   )}
                 </h4>
+
+                {canAssignForm && patientId && (assignmentOpen ? (
+                  agreements.state === "known" && !agreements.mayTreat ? (
+                    <p className="ahr-rx__plain" role="status">
+                      Record the patient&apos;s practice agreements above before assigning a form.
+                    </p>
+                  ) : (
+                    <QuestionnaireTaskAssignmentModal
+                      isOpen
+                      presentation="inline"
+                      patient={{ resourceType: "Patient", id: patientId, name: [{ text: patient }] }}
+                      appointment={appointment}
+                      formTitle="Assign form"
+                      formDescription={patientNames.logins?.[patientId] === false
+                        ? "The patient needs to sign in to the patient portal to fill out this form."
+                        : "The form will be due before this visit."}
+                      submitLabel="Assign form"
+                      onClose={() => setFormAssignmentVisit(undefined)}
+                      onAssigned={() => {
+                        setAssignedFormVisit(appointment.id);
+                        onRetryTasks?.();
+                      }}
+                    />
+                  )
+                ) : (
+                  <button type="button" className="btn btn-blue-ghost-sm" onClick={() => {
+                    setAssignedFormVisit(undefined);
+                    setFormAssignmentVisit(appointment.id);
+                  }}>
+                    Assign form
+                  </button>
+                ))}
+                <p role="status" className={formAssigned ? "ahr-rx__note" : "sr-only"}>
+                  {formAssigned ? "Form assigned to this visit." : ""}
+                </p>
 
                 {tasksLoading && tasks.length === 0 ? (
                   <p className="ahr-rx__plain ahr-receptionist-appointment-loading">

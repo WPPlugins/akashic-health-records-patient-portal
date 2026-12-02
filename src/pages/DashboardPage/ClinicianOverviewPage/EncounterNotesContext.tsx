@@ -79,6 +79,11 @@ interface NoteEntry {
  * it wrongly is exactly how a colleague's note gets clobbered.
  */
   serverVersion: number;
+  /** The observed edition's timestamp. Zero records a successful read of an absent draft. */
+  serverDraftUpdatedAtMs?: number;
+  draftSavesInFlight?: number;
+  draftClear?: { confirmed: boolean; pending?: Promise<void> };
+  draftCleanupInFlight?: Promise<void>;
   /**
  * Set when a server draft was found for an encounter this client had ALREADY started typing into, with
  * different text - so neither copy may be silently discarded. The editor reports it; nothing merges.
@@ -121,6 +126,8 @@ interface NoteEntry {
 }
 
 export type CommitResult = 'created' | 'updated' | 'noop';
+type DraftWriteResult = NoteDraftSaveOutcome | { status: 'unchanged' };
+type CompleteSavedNote = (note: ClinicalImpression, version: string) => Promise<ClinicalImpression>;
 
 // Whether the save a write belongs to is still its opening's: retired (closed, another visit, another person) it is
 // not, though one that only ran out of time still is.
@@ -137,6 +144,7 @@ export interface EncounterNotesApi {
   /** Fetch the encounter's committed note once and seed the draft (unless the user has already typed). */
   ensureLoaded: (patient: Patient, encounterId: string, scope?: string) => Promise<void>;
   getEntry: (encounterId: string) => NoteEntry | undefined;
+  subscribeSavedNotes: (listener: () => void) => () => void;
   setDraft: (encounterId: string, text: string, externalReplacement?: boolean) => void;
   setSource: (encounterId: string, source: EntrySource | undefined) => void;
   /**
@@ -150,7 +158,7 @@ export interface EncounterNotesApi {
  * Write the draft to FHIR as one ClinicalImpression, over the version of the note loaded. No-ops on unchanged or
  * empty drafts. `transport`: the save this belongs to, admitted and cancelled with it.
  */
-  commit: (patientId: string, encounterId: string, transport?: SaveTransport, finishing?: boolean) => Promise<CommitResult>;
+  commit: (patientId: string, encounterId: string, transport?: SaveTransport, finishing?: boolean, finishSavedVisit?: CompleteSavedNote) => Promise<CommitResult>;
   /**
  * Read the record's note again on purpose and take it as the basis of the next save. The text is not touched.
  * Absent, nothing can be reviewed (a store with no record service behind it).
@@ -162,7 +170,7 @@ export interface EncounterNotesApi {
  * NOT A COMMIT. It writes to the draft store; the note reaches the record only through `commit`.
  * Returns the outcome rather than throwing, because it runs on a timer while somebody is typing.
  */
-  persistDraft: (patientId: string, encounterId: string) => Promise<NoteDraftSaveOutcome>;
+  persistDraft: (patientId: string, encounterId: string) => Promise<DraftWriteResult>;
 }
 
 /**
@@ -181,6 +189,14 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
   const { unpackBundle } = useFhirServiceContext();
 
   const entriesRef = useRef<Record<string, NoteEntry>>({});
+  const savedNoteListeners = useRef(new Set<() => void>());
+  const notifySavedNotes = useCallback(() => {
+    savedNoteListeners.current.forEach(listener => listener());
+  }, []);
+  const subscribeSavedNotes = useCallback((listener: () => void) => {
+    savedNoteListeners.current.add(listener);
+    return () => { savedNoteListeners.current.delete(listener); };
+  }, []);
   // Read at the moment of creation, so the api identity does not change when the session resolves.
   const authorRef = useRef(author);
   authorRef.current = author;
@@ -191,7 +207,8 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
   useEffect(() => onViewerChange(() => {
     entriesRef.current = {};
     loadingRef.current = {};
-  }), []);
+    notifySavedNotes();
+  }), [notifySavedNotes]);
 
   // Read through a ref so the store's api identity does not churn when the provider re-renders - the same
   // reason the scribe panels do it. Optional: no provider the note behaves exactly as it did before E3.
@@ -234,6 +251,7 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
     if (existing && scope !== undefined && existing.activeOpening !== scope) {
       existing.source = undefined;
       existing.activeOpening = scope;
+      existing.draftClear = undefined;
     }
     if (existing?.loaded) return;
     if (loadingRef.current[encounterId]) return loadingRef.current[encounterId]; // dedupe concurrent loads
@@ -270,12 +288,11 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
  the committed note is what was last filed, the draft is what is being written now.
  */
       try {
-        const server = draftServiceRef.current
-          ? await draftServiceRef.current.getNoteDraft(patient.id as string, encounterId)
-          : null;
+        const server = await draftServiceRef.current?.getNoteDraft(patient.id as string, encounterId);
 
         if (server) {
           entry.serverVersion = server.version;
+          entry.serverDraftUpdatedAtMs = server.updatedAtMs;
           entry.mergedDraftJobId = server.mergedDraftJobId;
           entry.markerScope = scope;
 
@@ -289,6 +306,8 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
  */
             entry.conflictingServerText = server.text;
           }
+        } else if (server === null) {
+          entry.serverDraftUpdatedAtMs = 0;
         }
       } catch {
         // Same posture as above: an unreachable draft store must not stop the editor opening. The autosave
@@ -300,10 +319,11 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
       entry.loadFailed = noteFailed;
       entry.loadedScope = scope;
       delete loads[encounterId];
+      if (entriesRef.current[encounterId] === entry) notifySavedNotes();
     })();
     loads[encounterId] = load;
     return load;
-  }, [fetchClinicalImpressions, unpackBundle]);
+  }, [fetchClinicalImpressions, unpackBundle, notifySavedNotes]);
 
   /**
  * E3 - push the current draft to the server.
@@ -314,21 +334,35 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
   const persistDraft = useCallback(async (
     patientId: string,
     encounterId: string,
-  ): Promise<NoteDraftSaveOutcome> => {
+  ): Promise<DraftWriteResult> => {
     const service = draftServiceRef.current;
     const entry = entriesRef.current[encounterId];
     if (!service || !entry) return { status: 'failed', tooLarge: false };
 
-    const outcome = await service.saveNoteDraft({
-      patientId,
-      encounterId,
-      text: entry.draft,
-      version: entry.serverVersion,
-      ...(entry.mergedDraftJobId ? { mergedDraftJobId: entry.mergedDraftJobId } : {}),
-    });
+    if (entry.draftCleanupInFlight) {
+      await entry.draftCleanupInFlight;
+      if (entriesRef.current[encounterId] !== entry) return { status: 'failed', tooLarge: false };
+      if (entry.draft === entry.committedSummary) return { status: 'unchanged' };
+    }
+    entry.draftClear = undefined;
+    entry.draftSavesInFlight = (entry.draftSavesInFlight ?? 0) + 1;
+    entry.serverDraftUpdatedAtMs = undefined;
+    let outcome: NoteDraftSaveOutcome;
+    try {
+      outcome = await service.saveNoteDraft({
+        patientId,
+        encounterId,
+        text: entry.draft,
+        version: entry.serverVersion,
+        ...(entry.mergedDraftJobId ? { mergedDraftJobId: entry.mergedDraftJobId } : {}),
+      });
+    } finally {
+      entry.draftSavesInFlight -= 1;
+    }
 
     if (outcome.status === 'saved') {
       entry.serverVersion = outcome.version;
+      entry.serverDraftUpdatedAtMs = outcome.updatedAtMs;
       entry.conflictingServerText = undefined;
     } else if (outcome.status === 'conflict') {
       // The version is NOT advanced to the server's. Advancing it would let the very next autosave
@@ -339,7 +373,8 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
     return outcome;
   }, []);
 
-  const commit = useCallback(async (patientId: string, encounterId: string, transport?: SaveTransport, finishing = false): Promise<CommitResult> => {
+  const commit = useCallback(async (patientId: string, encounterId: string, transport?: SaveTransport, finishing = false,
+    finishSavedVisit?: CompleteSavedNote): Promise<CommitResult> => {
     const entry = entriesRef.current[encounterId];
     if (!entry) {
       if (finishing) throw new Error('Open this visit documentation and check its note before finishing.');
@@ -388,18 +423,49 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
     const carried = entry.mergedDraftJobId && entry.markerScope
       ? { jobId: entry.mergedDraftJobId, scope: entry.markerScope }
       : undefined;
+    const priorClearance = entry.draftClear;
+    const reuseCleanup = finishSavedNote && unchanged && (priorClearance?.confirmed || priorClearance?.pending) ? priorClearance : undefined;
     const dropServerDraft = async () => {
+      if (reuseCleanup) {
+        await reuseCleanup.pending;
+        return;
+      }
+      if (entry.draftCleanupInFlight) await entry.draftCleanupInFlight;
       // Typed since this save was sent: that newer text is what the server draft now holds, so it stays.
-      if (entry.draft !== value) return;
-      try {
-        // Sent for the save it follows, through the draft service it began with: never for whoever is signed in now.
-        await drafts?.deleteNoteDraft(patientId, encounterId, transport);
-        entry.serverVersion = 0;
-        entry.mergedDraftJobId = undefined;
-        entry.markerScope = undefined;
-      } catch (error) {
-        if (isSaveRetired(error)) return;
-        console.error('Committed the note but could not clear its server draft', error);
+      if (!owns() || entry.draft !== value) return;
+      if (entry.draftSavesInFlight || entry.conflictingServerText !== undefined) return;
+      const clearance: NonNullable<NoteEntry['draftClear']> = { confirmed: false };
+      entry.draftClear = clearance;
+      const version = entry.serverVersion;
+      const updatedAtMs = entry.serverDraftUpdatedAtMs;
+      const observed = Number.isSafeInteger(version) && version > 0 && updatedAtMs
+        && Number.isSafeInteger(updatedAtMs) && updatedAtMs > 0 ? { version, updatedAtMs } : undefined;
+      const clean = async () => {
+        try {
+          // The observed edition lets Save acknowledge the note while the draft is cleared safely.
+          if (observed) await drafts?.deleteNoteDraft(patientId, encounterId, transport, observed);
+          else if (version !== 0 || updatedAtMs !== 0) await drafts?.deleteNoteDraft(patientId, encounterId, transport);
+          clearance.confirmed = Boolean(drafts);
+          entry.serverVersion = 0;
+          entry.serverDraftUpdatedAtMs = drafts ? 0 : undefined;
+          if (entry.draft === value) {
+            entry.mergedDraftJobId = undefined;
+            entry.markerScope = undefined;
+          }
+        } catch (error) {
+          if (isSaveRetired(error)) return;
+          console.error('Committed the note but could not clear its server draft', error);
+        }
+      };
+      if (!finishing && drafts && observed) {
+        const pending = clean().finally(() => {
+          clearance.pending = undefined;
+          if (entry.draftCleanupInFlight === pending) entry.draftCleanupInFlight = undefined;
+        });
+        clearance.pending = pending;
+        entry.draftCleanupInFlight = pending;
+      } else {
+        await clean();
       }
     };
 
@@ -408,9 +474,14 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
       let saved = entry.note;
       try {
         if (!completionConfirmed) {
-          saved = finishSavedNote
-            ? await completeClinicalImpression(entry.note.id, entry.note.meta?.versionId, transport)
-            : await updateClinicalImpression(sent, entry.note.meta?.versionId, transport, source);
+          const version = entry.note.meta?.versionId;
+          if (reuseCleanup && version && finishSavedVisit) {
+            saved = await finishSavedVisit(entry.note, version);
+          } else if (finishSavedNote) {
+            saved = await completeClinicalImpression(entry.note.id, version, transport);
+          } else {
+            saved = await updateClinicalImpression(sent, version, transport, source);
+          }
         }
       } catch (error) {
         // Refused, or sent with no answer (or cancelled after it may have left): the text, its server draft and the
@@ -430,6 +501,7 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
       // Only a version the server returned is the next basis; without one the note is reviewed before it is saved again.
       entry.note = saved?.resourceType === 'ClinicalImpression' ? saved : { ...sent, meta: undefined };
       entry.committedSummary = value;
+      notifySavedNotes();
       if (entry.draft === value) entry.source = undefined;
       entry.savedText = undefined;
       entry.reviewed = undefined;
@@ -461,12 +533,13 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
     }
     entry.note = created;
     entry.committedSummary = value;
+    notifySavedNotes();
     if (entry.draft === value) entry.source = undefined;
     if (carried) entry.committedDraft = carried;
     await dropServerDraft();
     if (finishing && entry.draft !== value) throw new Error('Your note changed while it was being saved. Save your changes before finishing.');
     return 'created';
-  }, [createClinicalImpression, updateClinicalImpression, completeClinicalImpression]);
+  }, [createClinicalImpression, updateClinicalImpression, completeClinicalImpression, notifySavedNotes]);
 
   /**
  * The record's note, read fresh, becomes the basis of the next save: a deliberate act after a refused or unconfirmed
@@ -496,11 +569,12 @@ export function useEncounterNotesStore(author?: Reference): EncounterNotesApi {
     entry.savedText = latest.summary ?? '';
     entry.reviewed = true;
     entry.refused = undefined;
-  }, [fetchClinicalImpression, fetchClinicalImpressions, unpackBundle]);
+    notifySavedNotes();
+  }, [fetchClinicalImpression, fetchClinicalImpressions, unpackBundle, notifySavedNotes]);
 
   return useMemo(
-    () => ({ ensureLoaded, getEntry, setDraft, setSource, markDraftMerged, commit, persistDraft, reviewSaved }),
-    [ensureLoaded, getEntry, setDraft, setSource, markDraftMerged, commit, persistDraft, reviewSaved],
+    () => ({ ensureLoaded, getEntry, subscribeSavedNotes, setDraft, setSource, markDraftMerged, commit, persistDraft, reviewSaved }),
+    [ensureLoaded, getEntry, subscribeSavedNotes, setDraft, setSource, markDraftMerged, commit, persistDraft, reviewSaved],
   );
 }
 

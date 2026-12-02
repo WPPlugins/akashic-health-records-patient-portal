@@ -1,6 +1,7 @@
 import type { Immunization, Procedure } from "fhir/r4";
 
-import type { RecordEvent } from "./patientRecordStream";
+import { byNewestFirst, type RecordEvent } from "./patientRecordStream";
+import { visitRowTimes } from "./visitTimeOf";
 import { testResultEvents } from './readingDay';
 import type { SummaryRow } from "./patientHealthSummary";
 
@@ -38,23 +39,28 @@ export const recentVisits = (events: readonly RecordEvent[], now: number): { rec
     const visits = events.filter((event) => event.kind === "visit");
     const recent = visits
         .filter((event) => {
+            if (event.visitStatus === "Checked in" || event.visitStatus === "In progress") return inLastYear(event.when, now);
             const at = event.when ? Date.parse(event.when) : Number.NaN;
             return !Number.isNaN(at) && now - at <= YEAR_MS && at <= now;
         })
-        .sort((a, b) => newestFirst(a.when, b.when));
+        .sort(byNewestFirst);
     return { recent, older: visits.length - recent.length };
 };
 
 export const visitRows = (visits: readonly RecordEvent[]): SummaryRow[] =>
-    visits.map((event) => ({
-        id: event.id,
-        title: event.title ? `Visit with ${event.title}` : "Visit",
-        detail: [dayWords(event.when), event.organizationName, event.detail].filter(Boolean).join(" · ") || undefined,
-        to: event.to,
-    }));
+    visits.map((event) => {
+        const { time, otherDayBooking } = visitRowTimes(event);
+        return {
+            id: event.id,
+            title: event.title ? `Visit with ${event.title}` : "Visit",
+            detail: [dayWords(event.when), time, event.visitStatus, event.organizationName, event.detail, otherDayBooking].filter(Boolean).join(" · ") || undefined,
+            to: event.to,
+        };
+    });
 
 /** Said only after the visits read answered in full. */
 export const visitsEmptyTitle = (older: number): string => (older > 0 ? "No recent visits" : "No recorded visits");
+export const recordedVisitsEmptyDescription = "A visit appears here after you check in or your care team records the visit. See Appointments for bookings and cancellations.";
 
 /** A result named with the place it was taken, as "X-ray, left knee", when the record says where. */
 export const withBodySite = (event: RecordEvent): RecordEvent =>
@@ -108,7 +114,7 @@ export const procedureRows = (procedures: readonly Procedure[]): SummaryRow[] =>
 export const visitsByYear = (events: readonly RecordEvent[]): { label: string; events: RecordEvent[] }[] => {
     const years = new Map<string, RecordEvent[]>();
     const undated: RecordEvent[] = [];
-    for (const event of [...events].sort((a, b) => newestFirst(a.when, b.when))) {
+    for (const event of [...events].sort(byNewestFirst)) {
         const at = event.when ? new Date(event.when) : undefined;
         if (!at || Number.isNaN(at.getTime())) {
             undated.push(event);

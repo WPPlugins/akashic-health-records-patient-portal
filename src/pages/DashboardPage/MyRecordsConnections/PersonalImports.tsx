@@ -70,20 +70,25 @@ const ACCEPT_ALL_POLL_MS = 5_000;
 const TYPE_WORDS: Record<string, string> = { AllergyIntolerance: 'Allergies', Condition: 'Conditions', Immunization: 'Immunizations (vaccines)',
     MedicationRequest: 'Prescriptions', MedicationStatement: 'Medications you take', Observation: 'Readings & measurements', Procedure: 'Procedures' };
 const typeWords = (kind: string) => TYPE_WORDS[kind] ?? kind;
+const reviewKindWords = ({ kind, fields }: PersonalCandidate) =>
+    kind === 'Observation' && typeof fields.text === 'string' && /^smoking (history|status)$/i.test(fields.text.trim())
+        ? 'Health history' : typeWords(kind);
 // What an Add all run has done, outcome by outcome: only outcomes that happened, and reasons only where the server names them.
 const tallyWords = (run: PersonalAcceptAllRun): string => {
     const { accepted, alreadyImported, held, refused, skipped, alreadyPresent, unavailable } = run.tally;
     const named = alreadyPresent !== undefined && unavailable !== undefined;
     const already = alreadyImported + (named ? alreadyPresent : 0);
     const failed = refused + (named ? unavailable : 0);
+    // Add all counts source notes in skipped, alongside existing or unavailable chart records.
+    const sourceOnly = named ? skipped - alreadyPresent - unavailable : 0;
     return [
         // A run counts only what it did itself, so a second run after Stop starts again at zero; say so.
         accepted + ' added this time',
         ...(already ? [already + ' already in your chart'] : []),
         ...(held ? [held + ' on hold for review'] : []),
         ...(failed ? [failed + ' could not be added'] : []),
+        ...(sourceOnly > 0 ? [sourceOnly + ' kept only in the original copy'] : []),
         ...(!named && skipped ? [skipped + ' not added this time'] : []),
-        ...(run.excluded ? [run.excluded + ' cannot be added here'] : []),
     ].join(' \u00b7 ');
 };
 // Records a finished run did not add that a new run could still try: held, refused, or not checked.
@@ -93,30 +98,21 @@ const canCheckChartOutcome = (row: PersonalImport) =>
     row.original.status === 'attached' && !row.supersededBy && row.state !== 'superseded';
 const allRecordsAdded = (run: PersonalAcceptAllRun | undefined) => run?.state === 'done' && leftAfterRun(run) === 0;
 const ALL_RECORDS_ADDED = 'Every record that can be added is in your chart.';
-const agoWords = (at: string) => {
-    const minutes = Math.floor((Date.now() - Date.parse(at)) / 60_000);
-    if (Number.isNaN(minutes)) return undefined;
-    return minutes < 1 ? 'less than a minute ago' : minutes === 1 ? 'a minute ago' : minutes < 60 ? minutes + ' minutes ago' : 'at ' + formatDateTime(at);
-};
 const decidedOf = (run: PersonalAcceptAllRun) => {
     const { accepted, alreadyImported, held, refused, skipped } = run.tally;
     return Math.min(accepted + alreadyImported + held + refused + skipped, run.total ?? Infinity);
 };
 const countWords = (count: number) => count.toLocaleString('en-US');
-// How far a run has got, when the server says how many it decides in all, with a rough time left from its pace so far.
+// How far a run has got, when the server says how many it decides in all.
 // A new run starts again from the first record, so the count shown never falls below the furthest an earlier run reached.
 const progressWords = (run: PersonalAcceptAllRun, reached = 0): string | undefined => {
     if (!run.total || run.total <= 0) return undefined;
     const decided = decidedOf(run);
-    const spent = Date.parse(run.updatedAt) - Date.parse(run.startedAt);
-    const minutes = run.state === 'running' && decided > 0 && decided < run.total && spent > 0
-        ? Math.ceil(((run.total - decided) * spent) / decided / 60_000) : undefined;
-    const left = minutes === undefined ? '' : minutes <= 1 ? ' About a minute left.' : ' About ' + minutes + ' minutes left.';
     const furthest = Math.min(reached, run.total);
     return decided >= furthest
-        ? countWords(decided) + ' of ' + countWords(run.total) + ' records handled.' + left
+        ? countWords(decided) + ' of ' + countWords(run.total) + ' records handled.'
         : countWords(furthest) + ' of ' + countWords(run.total) + ' records handled. Checking the first ' + countWords(furthest) + ' again: '
-            + countWords(decided) + ' done.' + left;
+            + countWords(decided) + ' done.';
 };
 const STATE_WORDS: Record<string, string> = { reading: 'Reading your records.', 'read-unconfirmed': 'Reading may not have finished. Check this import.',
     'original-pending': 'Saving a copy of what was sent.', 'original-unconfirmed': 'The copy may not be saved yet. Check this import.',
@@ -201,7 +197,7 @@ const allergiesNotOnFile = (item: PersonalCandidate) =>
 const allergyEntryConflict = (item: PersonalCandidate) =>
     item.kind === 'AllergyIntolerance' && (item.unavailable === 'allergy-source-conflict'
         || ((item.allergiesNotOnFile || isNotOnFileText(item.fields.text)) && !allergiesNotOnFile(item)));
-const ALLERGY_ENTRY_NOTE = 'The other health system sent an entry with no allergy named.';
+const ALLERGY_ENTRY_NOTE = 'The other health system did not have allergy information on file.';
 const fieldWords = (kind: string, fields: Record<string, unknown>, birthDate?: string) => {
     if (kind !== 'AllergyIntolerance' && isNotOnFileText(fields.text)) return NONE_ON_FILE;
     const said = assertionWords(kind, fields.assertion);
@@ -239,6 +235,12 @@ const sourceAssertion = (record: Record<string, unknown>): string => {
     if (kind === 'Immunization' || kind === 'Procedure') return record.status === 'not-done' ? 'absent' : 'present';
     return 'present';
 };
+// The import mapper excludes these source statuses before offering any chart choices.
+const enteredInError = (kind: string, record: Record<string, unknown>): boolean => {
+    if (!CHART_KINDS.includes(kind)) return false;
+    const coding = (record.verificationStatus as { coding?: { code?: unknown }[] } | undefined)?.coding;
+    return record.status === 'entered-in-error' || (Array.isArray(coding) && coding.some(item => item?.code === 'entered-in-error'));
+};
 // A prescription can name its drug through a Medication sent beside it or one it contains.
 const medicationName = (record: Record<string, unknown>, sent: Map<string, Record<string, unknown>>) => {
     const ref = record.medicationReference as { reference?: unknown; display?: unknown } | undefined;
@@ -261,15 +263,18 @@ const originalLines = (body: unknown): string[] => {
     const lines = entries.flatMap(entry => {
         const record = (entry as { resource?: Record<string, unknown> } | undefined)?.resource;
         if (!record || typeof record.resourceType !== 'string' || record.resourceType === 'Patient' || record.resourceType === 'Medication') return [];
+        const inError = enteredInError(record.resourceType, record);
+        const exclusion = inError ? ' · Marked as entered in error' : '';
         const allergy = record.resourceType === 'AllergyIntolerance' ? record as Parameters<typeof isAllergyPlaceholder>[0] : undefined;
-        if (allergy && isAllergyPlaceholder(allergy)) return [ALLERGY_ENTRY_NOTE];
+        if (allergy && isAllergyPlaceholder(allergy)) return [ALLERGY_ENTRY_NOTE + exclusion];
         const name = mixedAllergyName(allergy) ?? conceptText(record.code) ?? conceptText(record.medicationCodeableConcept) ?? medicationName(record, medicines) ?? conceptText(record.vaccineCode)
             ?? conceptText(record.substance) ?? 'No name sent';
         const sent = firstText(record.effectiveDateTime, record.onsetDateTime, record.occurrenceDateTime, record.authoredOn,
             record.performedDateTime, record.recordedDate, record.issued, record.dateAsserted);
         const date = sent && whenWords(sent);
-        const said = assertionWords(record.resourceType, sourceAssertion(record));
-        return [(TYPE_WORDS[record.resourceType] ?? 'Other record') + ': ' + (isNotOnFileText(name) ? NONE_ON_FILE : name + (said ? ' (' + said + ')' : '')) + (date ? ' \u00b7 ' + date : '')];
+        const said = inError ? '' : assertionWords(record.resourceType, sourceAssertion(record));
+        return [(TYPE_WORDS[record.resourceType] ?? 'Other record') + ': ' + (isNotOnFileText(name) ? NONE_ON_FILE : name + (said ? ' (' + said + ')' : ''))
+            + (date ? ' \u00b7 ' + date : '') + exclusion];
     });
     return lines.map(line => {
         const twins = lines.filter(other => other === line).length;
@@ -279,15 +284,15 @@ const originalLines = (body: unknown): string[] => {
 const countOf = (counts: unknown) => counts && typeof counts === 'object'
     ? Object.values(counts as Record<string, unknown>).reduce<number>((sum, n) => sum + (typeof n === 'number' ? n : 0), 0) : 0;
 // The server names why it left a record out; only a record its source marked as made in error gets that reason.
-const leftOutWords = (skipped: unknown) => {
+const leftOutWords = (skipped: unknown, excluded = 0) => {
     const counts = skipped && typeof skipped === 'object' ? skipped as Record<string, unknown> : {};
     const inError = countOf(Object.fromEntries(Object.entries(counts).filter(([reason]) => reason.endsWith(' entered in error'))));
-    const other = countOf(counts) - inError;
+    const other = Math.max(countOf(counts), excluded) - inError;
+    const otherRecords = inError ? ' other' : '';
     return [
         ...(inError ? [inError === 1 ? '1 record was not added because your health system marked it as entered in error.'
             : inError + ' records were not added because your health system marked them as entered in error.'] : []),
-        ...(other ? [other === 1 ? '1 other record from your health system cannot be added here.'
-            : other + ' other records from your health system cannot be added here.'] : []),
+        ...(other ? [other + otherRecords + (other === 1 ? ' record' : ' records') + ' from your health system cannot be added here.'] : []),
     ];
 };
 // What a read brought, by kind; kinds that cannot be imported are counted together.
@@ -352,6 +357,8 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
     const setIdentity = useCallback((next: IdentityCapture | undefined) => { identityNow.current = next; showIdentity(next); }, []);
     const [review, setReview] = useState<PersonalCandidates>();
     const [openingReview, setOpeningReview] = useState<string>();
+    const [openingPreview, setOpeningPreview] = useState<PersonalCandidates>();
+    const [startingAll, setStartingAll] = useState<PersonalCandidates>();
     const reviewNow = useRef(review); reviewNow.current = review;
     // Put the person at the review while it loads, above the button they pressed.
     const reviewHeading = useRef<HTMLHeadingElement>(null), reviewOpened = useRef(false);
@@ -361,12 +368,14 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
         reviewOpened.current = false;
         heading.scrollIntoView?.({ block: 'center' });
         heading.focus({ preventScroll: true });
-    }, [openingReview, review]);
+    }, [openingReview, review, startingAll]);
     const reached = useRef(new Map<string, number>());
     const [decisions, setDecisions] = useState<Record<string, 'accept' | 'decline'>>({});
     const [reviewed, setReviewed] = useState(false);
     const [runsByImport, setRunsByImport] = useState<ReadonlyMap<string, PersonalAcceptAllRun>>(new Map());
     const acceptAll = review ? runsByImport.get(review.operationId) : undefined;
+    const startingHere = Boolean(startingAll && startingAll === review);
+    const addingAll = startingHere || acceptAll?.state === 'running';
     const [acceptAllTurn, setAcceptAllTurn] = useState(0);
     // The last Add all progress check failed: what is shown is the last confirmed progress, not current work.
     const [runCheckFailed, setRunCheckFailed] = useState(false);
@@ -389,7 +398,8 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
     const knownAcceptances = useMemo(() => mergeChoiceReceipts(earlierChoices, acceptances), [acceptances, earlierChoices]);
     const savedChoices = useMemo(() => savedChoicesFor(knownAcceptances, review?.operationId), [knownAcceptances, review?.operationId]);
     const savedDecline = hasDeclinedChoice(knownAcceptances, review?.operationId);
-    const canChoose = (item: PersonalCandidate) => !choicesIncomplete && !allergiesNotOnFile(item) && !alreadyInChart(item) && !savedChoices.has(savedChoiceKey(item));
+    const canChoose = (item: PersonalCandidate) => !addingAll && !choicesIncomplete
+        && !allergiesNotOnFile(item) && !alreadyInChart(item) && !savedChoices.has(savedChoiceKey(item));
     const [original, setOriginal] = useState<{ operationId: string; body: unknown }>();
     // The copy opens above both buttons that ask for it, so it is brought to where the eye can find it. Each request
     // opens it again: collapsing it is the browser's own state, which a rerender of the same markup keeps.
@@ -420,7 +430,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
         const retry = identityRetry?.owner === retryOwner ? identityRetry : undefined;
         setConnectionId(retry?.connectionId ?? ''); setTypes(retry?.types ?? []); setDobHold(retry);
         setSupersedes(undefined); setPendingImport(undefined); setPendingAcceptance(undefined); setIdentity(undefined);
-        reviewOpened.current = false; setOpeningReview(undefined); setReview(undefined);
+        reviewOpened.current = false; setOpeningReview(undefined); setOpeningPreview(undefined); setStartingAll(undefined); setReview(undefined);
         setDecisions({}); setReviewed(false); setRunsByImport(new Map()); setAcceptances([]); setEarlierChoices([]); setAcceptanceCursor(undefined);
         setUncheckedChoices(undefined);
         setOriginal(undefined); setBusy(undefined); setError(undefined); setNotice(undefined); setRefused(undefined);
@@ -725,21 +735,35 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
         setUncheckedChoices(earlier.next);
     });
     const loadReview = (operationId: string, cursor?: string) => {
-        const loading = allRecordsAdded(runsByImport.get(operationId)) ? 'Loading import results' : 'Opening import';
+        const loadingResults = allRecordsAdded(runsByImport.get(operationId));
+        const loading = loadingResults ? 'Loading import results' : 'Opening import';
         return perform(loading, async life => {
             reviewOpened.current = true;
             setOpeningReview(loading);
+            setOpeningPreview(undefined);
+            let opening = true;
             try {
-                const [page, previous, run] = await Promise.all([life.step(() => api.candidates(operationId, callScope(life), cursor)),
-                    readFirstChoices(operationId, life), life.step(() => storedRun(operationId, life))]);
-                const earlier = await readEarlierChoices(operationId, previous?.cursor, life);
+                const candidates = life.step(() => api.candidates(operationId, callScope(life), cursor)).then(page => {
+                    if (opening && life.belongs() && !loadingResults) setOpeningPreview(page);
+                    return page;
+                });
+                const saved = readFirstChoices(operationId, life).then(async previous => ({
+                    previous, earlier: await readEarlierChoices(operationId, previous?.cursor, life),
+                }));
+                const [page, { previous, earlier }, run] = await Promise.all([
+                    candidates, saved, life.step(() => storedRun(operationId, life)),
+                ]);
                 if (!life.belongs()) return;
                 setReview(page); setDecisions({}); setReviewed(false); setOriginal(undefined); setLeaving(undefined);
                 rememberChoices(operationId, previous, earlier.rows);
                 if (!previous) setAcceptanceCursor(undefined);
                 setUncheckedChoices(previous ? earlier.next : null); showRun(operationId, run);
             } finally {
-                if (life.belongs()) setOpeningReview(undefined);
+                opening = false;
+                if (life.belongs()) {
+                    setOpeningReview(undefined);
+                    setOpeningPreview(undefined);
+                }
             }
         });
     };
@@ -858,10 +882,12 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
     const hasChoicesOnPage = Boolean(review?.candidates.some(canChoose));
     const hasRecordsToReview = Boolean(review && (review.cursor || (review.total ?? 0) > review.candidates.length
         || hasChoicesOnPage || (runDone && !allAdded)));
-    const offerAll = hasRecordsToReview && acceptAll?.state !== 'running' && !allAdded && !choicesIncomplete && !savedDecline;
+    const offerAll = hasRecordsToReview && !addingAll && !allAdded && !choicesIncomplete && !savedDecline;
     const startAcceptAll = (shown: PersonalCandidates) => {
         if (!offerAll || pendingAcceptanceNow.current) return;
-        void perform('Starting to add every record', async life => {
+        reviewOpened.current = true;
+        setStartingAll(shown);
+        void perform('Preparing to add your records', async life => {
             const { operationId } = shown;
             const latest = await readFirstChoices(operationId, life);
             const earlier = await readEarlierChoices(operationId, latest?.cursor, life);
@@ -877,7 +903,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
             parked.current.delete(operationId);
             showRun(operationId, await life.step(() => api.acceptAllStart(operationId, { expectedImportVersion: shown.importVersion,
                 originalVersionId: shown.originalVersionId, originalSha256: shown.originalSha256 }, callScope(life))));
-        });
+        }).finally(() => setStartingAll(current => current === shown ? undefined : current));
     };
     const stopAcceptAll = (run: PersonalAcceptAllRun) => perform('Stopping', async life => {
         showRun(run.operationId, await life.step(() => api.acceptAllStop(run.operationId, callScope(life))));
@@ -930,8 +956,9 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
     // While a yes is being sent, its progress sits under the button that was pressed, not at the top of the page.
     const reviewShown = identity?.stop.kind === 'review' && identity.request.operationId === pendingImport;
     const confirmingHere = Boolean(busy) && reviewShown && confirmingIdentity.current === identity;
+    const previewRecords = openingPreview?.candidates.filter(item => !allergiesNotOnFile(item));
     return <section aria-label="Bring in your records" className="ak-page-body personal-imports">
-        {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}{busy && !openingReview && !confirmingHere && <p role="status">{busy}…</p>}
+        {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}{busy && !openingReview && !confirmingHere && !startingHere && <p role="status">{busy}…</p>}
         {holdCode && <p role="alert" ref={identityAlert} tabIndex={-1}>{HOLD_WORDS[holdCode]}</p>}
         {holdCode === 'identity-conflict' && <details>
             <summary>What else can I do?</summary>
@@ -939,7 +966,8 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
         </details>}
         {connected.length > 0 ? <>
         <h2>Bring in records from a connected health system</h2>
-        <p>Choose what to bring in. We keep a copy of what the other health system sends, and you review it before anything is added to your chart. Bringing in prescriptions only records what the other health system said; it does not prescribe anything, send an order, or complete any test.</p>
+        <p>Choose a health system and at least one kind of record. We save the original copy for you to review before you add anything to your chart.</p>
+        <p>Imported prescriptions show what the other health system prescribed.</p>
         <label>Health system <select aria-label="Health system" disabled={Boolean(busy)} value={selected ? connectionId : ''} onChange={event => {
             forgetIdentityRetry();
             if (identity?.stop.kind === 'hold') setIdentity(undefined);
@@ -982,12 +1010,35 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
             <details><summary>Technical details</summary><pre className="text-xs">{words(original.body)}</pre></details>
         </details>}
         {(review || openingReview) && <section className="personal-imports__review" aria-label={reviewLabel}><h2 ref={reviewHeading} tabIndex={-1}>{reviewLabel}</h2>
-            {openingReview ? <p role="status">{openingReview}…</p> : review && <>
-            {runDone ? !allAdded && <p>{listBeforeRun ? 'Add all records has finished. Refresh this list to see which records are in your chart now.'
+            {openingReview ? <>
+                <p role="status">{openingPreview ? 'Checking your saved choices and import status…' : `${openingReview}…`}</p>
+                {previewRecords && previewRecords.length > 0 && <ul className="ak-card-list" aria-label="Records on this page">
+                    {groupConditionCandidates(previewRecords).map(group => {
+                        const item = group[0];
+                        return <li className="ak-card personal-imports__row" key={savedChoiceKey(item)}>
+                            <p><strong>{reviewKindWords(item)}:</strong> {fieldWords(item.kind, item.fields, birthDate)}</p>
+                            {group.length > 1 && <p>The other health system sent {group.length} records with the details above.</p>}
+                        </li>;
+                    })}
+                </ul>}
+            </> : review && <>
+            {startingHere ? <p role="status">Preparing to add your records…</p> : acceptAll && <div role="status">
+                {acceptAll.state === 'running' && runCheckFailed && <p>We could not check progress just now, so this may be out of date. Last confirmed {formatDateTime(acceptAll.updatedAt)}. We will try again.</p>}
+                <p>{acceptAll.state === 'running' ? (runCheckFailed ? 'Last confirmed: adding all records.' : 'Adding all records. This keeps going if you close this page or sign out.')
+                    : acceptAll.state === 'done' ? (leftAfterRun(acceptAll) ? 'Done. Some records were not added; the counts are below.' : `Done. ${ALL_RECORDS_ADDED}`)
+                        : acceptAll.state === 'stopped' ? 'Stopped. Records already added stay in your chart; no more are added.'
+                            : acceptAll.haltCode === 'reconnect-required' ? 'Stopped because this health system needs to be connected again. Records already added stay in your chart. On this health system above, choose Connect again or Find this health system to connect again. Then choose Bring in these records and add the rest.'
+                                : 'Stopped before finishing. Review the records, then start again.'}</p>
+                {progressWords(acceptAll, reached.current.get(acceptAll.operationId)) && <p>{progressWords(acceptAll, reached.current.get(acceptAll.operationId))}</p>}
+                <p>{tallyWords(acceptAll)}</p>
+                {leftOutWords(review.skipped, acceptAll.excluded).map(line => <p key={line}>{line}</p>)}
+            </div>}
+            {acceptAll?.state === 'running' && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void stopAcceptAll(acceptAll)}>Stop adding records</Button>}
+            {!addingAll && (runDone ? !allAdded && <p>{listBeforeRun ? 'Add all records has finished. Refresh this list to see which records are in your chart now.'
                 : 'Add all records has finished. Records it added show as already in your chart.'}</p>
                 : !choicesIncomplete && (hasChoicesOnPage
                     ? <p>Choose records below and select Save my choices.{offerAll && ' To add records from every page, use Add all records below.'}</p>
-                    : review.candidates.length > 0 && <p>There are no more choices to make on this page.{review.cursor && ' Select More records to review to keep going.'}</p>)}
+                    : review.candidates.length > 0 && <p>There are no more choices to make on this page.{review.cursor && ' Select More records to review to keep going.'}</p>))}
             {uncheckedChoices !== undefined && <div role="status">
                 <p>We could not check all saved choices. Retry before making more choices.</p>
                 <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void retryChoices(review.operationId, uncheckedChoices)}>Retry checking saved choices</Button>
@@ -1005,7 +1056,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
                         <p>This entry stays in the copy. If an allergy is missing, ask the health system that sent it.</p>
                         <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void readOriginal(review.operationId)}>View the source copy</Button>
                     </> : <>
-                        <p><strong>{typeWords(first.kind)}:</strong> {fieldWords(first.kind, first.fields, birthDate)}{!grouped && twinNote(review.candidates, first)}</p>
+                        <p><strong>{reviewKindWords(first)}:</strong> {fieldWords(first.kind, first.fields, birthDate)}{!grouped && twinNote(review.candidates, first)}</p>
                         {grouped && <p>The other health system sent {group.length} records with the details above.</p>}
                         {group.map((item, index) => {
                             const category = categories[index];
@@ -1023,7 +1074,7 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
                                     : item.unavailable && <p>On hold: some details are missing. The copy we kept is still available.</p>}
                                 {outcome ? <p>{outcome}</p>
                                     : item.priorCopies.length > 0 && <p>An earlier version of this record is already in your chart.</p>}
-                                {canChoose(item) && <label>Your choice <select aria-label={'Your choice for ' + typeWords(item.kind) + ': '
+                                {canChoose(item) && <label>Your choice <select aria-label={'Your choice for ' + reviewKindWords(item) + ': '
                                     + fieldWords(item.kind, item.fields, birthDate) + (recordLabel ? ` (${recordLabel})` : '')}
                                     value={decisions[key] ?? ''} disabled={Boolean(busy)} onChange={event => choose(key, event.target.value)}>
                                     <option value="">Decide later</option><option value="accept" disabled={Boolean(item.unavailable || allergyConflict)}>Add to my chart</option><option value="decline">Do not add</option>
@@ -1033,30 +1084,20 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
                     </>}
                 </li>;
             })}</ul>}
-            {leftOutWords(review.skipped).map(line => <p key={line}>{line}</p>)}
+            {!acceptAll && leftOutWords(review.skipped).map(line => <p key={line}>{line}</p>)}
             {!allAdded && (hasChoicesOnPage || offerAll) && <><label className="personal-imports__check"><input type="checkbox" checked={reviewed} disabled={Boolean(busy)} onChange={event => setReviewed(event.target.checked)} />I reviewed these records, where they came from, and what is already in my chart.</label>
             {hasChoicesOnPage && <Button type="button" disabled={Boolean(busy) || !reviewed || !Object.keys(decisions).length || Boolean(pendingAcceptance)} onClick={() => accept()}>Save my choices</Button>}</>}
             {offerAll && <Button type="button" variant="outline" disabled={Boolean(busy) || !reviewed || Boolean(pendingAcceptance)} onClick={() => void startAcceptAll(review)}>{runDone ? 'Try adding the rest again' : 'Add all records'}</Button>}
             {offerAll && !reviewed && <p>To add all records, first tick the box above to say you reviewed them.</p>}
             {offerAll && reviewed && pendingAcceptance && <p>Add all records is available once your saved choices finish.</p>}
-            {acceptAll?.state === 'running' && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void stopAcceptAll(acceptAll)}>Stop adding records</Button>}
-            {acceptAll && <div role="status">
-                {acceptAll.state === 'running' && runCheckFailed && <p>We could not check progress just now, so this may be out of date. Last confirmed {formatDateTime(acceptAll.updatedAt)}. We will try again.</p>}
-                {acceptAll.state === 'running' && !runCheckFailed && acceptAll.progressAt && agoWords(acceptAll.progressAt) && <p>Last record handled {agoWords(acceptAll.progressAt)}.</p>}
-                <p>{acceptAll.state === 'running' ? (runCheckFailed ? 'Last confirmed: adding all records.' : 'Adding all records. This keeps going if you close this page or sign out.')
-                    : acceptAll.state === 'done' ? (leftAfterRun(acceptAll) ? 'Done. Some records were not added; the counts are below.' : `Done. ${ALL_RECORDS_ADDED}`)
-                        : acceptAll.state === 'stopped' ? 'Stopped. Records already added stay in your chart; no more are added.'
-                            : acceptAll.haltCode === 'reconnect-required' ? 'Stopped because this health system needs to be connected again. Records already added stay in your chart. On this health system above, choose Connect again or Find this health system to connect again. Then choose Bring in these records and add the rest.'
-                                : 'Stopped before finishing. Review the records, then start again.'}</p>
-                {progressWords(acceptAll, reached.current.get(acceptAll.operationId)) && <p>{progressWords(acceptAll, reached.current.get(acceptAll.operationId))}</p>}
-                <p>{tallyWords(acceptAll)}</p>
-            </div>}
             {runDone && Boolean(acceptAll?.tally.accepted) && <Link className="btn btn-blue-ghost" to="/dashboard/patient">View my record</Link>}
             {review.cursor && !allAdded && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => leaveReview(() => void loadReview(review.operationId, review.cursor))}>More records to review</Button>}
             {leaving && <div role="alert" ref={leavingPrompt}>
                 <p>Your choices on this page are not saved yet.</p>
-                {!reviewed && <p>To save them, tick the box above to say you reviewed these records.</p>}
-                <Button type="button" disabled={Boolean(busy) || !reviewed || Boolean(pendingAcceptance)} onClick={() => accept()}>Save my choices</Button>
+                {!addingAll && <>
+                    {!reviewed && <p>To save them, tick the box above to say you reviewed these records.</p>}
+                    <Button type="button" disabled={Boolean(busy) || !reviewed || Boolean(pendingAcceptance)} onClick={() => accept()}>Save my choices</Button>
+                </>}
                 <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => { const next = leaving; setLeaving(undefined); setDecisions({}); next(); }}>Leave without saving</Button>
                 <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => setLeaving(undefined)}>Stay on this page</Button>
             </div>}
@@ -1099,7 +1140,9 @@ const PersonalImports = ({ onConnectionChanged, connectionsChanged, onReconnect,
         {historyRestarted && <p role="status">Past imports changed. Showing the newest first.</p>}
         {historyCursor && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void history(historyCursor, sortedImports.at(-1))}>More past imports</Button>}
         {pendingAcceptance && <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => void checkAcceptance(pendingAcceptance.operationId, pendingAcceptance.acceptanceId)}>Check your saved choices</Button>}
-        {review && <section aria-label="Past choices"><h2>Past choices</h2><ul className="ak-card-list">{acceptances.map(row => <li className="ak-card personal-imports__row" key={row.acceptanceId}>
+        {review && <section aria-label="Past choices"><h2>Past choices</h2>
+            <p>Each entry shows one batch of saved choices.</p>
+            <ul className="ak-card-list">{acceptances.map(row => <li className="ak-card personal-imports__row" key={row.acceptanceId}>
             <p>{formatDateTime(row.at)}</p>
             <ul className="ak-card-list">{choiceSummary(row.items).map(line => <li className="ak-card personal-imports__row" key={line.key}>{line.words}{line.count > 1 ? ` (${line.count})` : ''}
             </li>)}</ul>

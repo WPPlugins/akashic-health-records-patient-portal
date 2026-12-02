@@ -413,7 +413,7 @@ export const usePatientQueue = (now: Date = new Date(), packets?: PacketSummary[
         invoice.issuerName?.trim() || orgNameOf(invoice.issuerRef, organizations),
       // Opens this bill's own detail on the bills page, not just the list it is in.
       to: `/dashboard/my-invoices?invoice=${encodeURIComponent(invoice.id)}`,
-      ...(billsPayableHere ? {} : { actionLabel: "View bill" }),
+      actionLabel: unpaid?.canPay ? (billsPayableHere ? undefined : "How to pay") : "View bill",
     }));
 
     // A summarised packet is listed once, as itself, where its first form would have been; its forms are not

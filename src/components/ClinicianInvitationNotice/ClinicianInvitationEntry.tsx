@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Loader2 } from "lucide-react";
+import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { Heading } from "../ui/heading";
 import { InputControl } from "../ui/input-control";
 import { DismissibleAlert } from "../ui/dismissible-alert";
@@ -22,6 +23,7 @@ import { rememberInvitationToken } from "./invitationToken";
 import { rememberVerifiedEmail } from "../../utils/verifiedEmailHandoff";
 import { signInWithOwnerSecret } from "../../services/ownerAccept";
 import { forgetJustJoined, rememberJustJoined } from "../../utils/justJoinedHandoff";
+import { useInvitationWorkspace, useSetInvitationWorkspace, type InvitationWorkspace } from "./InvitationWorkspace";
 
 export const INVALID_LINK_MESSAGE =
   "This invitation link is invalid or already used. If you joined, sign in below. Otherwise copy the full link or ask the practice for a new one.";
@@ -35,6 +37,9 @@ export const EXPIRED_LINK_MESSAGE = "This invitation has expired. Ask the practi
 export const ClinicianInvitationLanding = () => {
   const [params] = useSearchParams();
   const { isLoggedIn } = useAuthServiceContext();
+  const workspace = useInvitationWorkspace();
+  if (workspace?.phase === "opened") return <Navigate to="/dashboard/home" replace />;
+  if (workspace) return <InvitationWorkspacePanel workspace={workspace} />;
   const token = params.get("token");
   // The link names the address it was sent to, and marks it new when it had no account then.
   const invitedEmail = params.get("email")?.trim() || undefined;
@@ -47,6 +52,31 @@ export const ClinicianInvitationLanding = () => {
   if (token && !isLoggedIn) return <ClinicianInvitationEntry key={token} token={token} invitedEmail={invitedEmail} isNew={isNew} isKnown={isKnown} invitedName={invitedName} />;
   if (token) rememberInvitationToken(token);
   return <Navigate to="/dashboard/home" replace />;
+};
+
+export const InvitationWorkspacePanel = ({ workspace }: { workspace: InvitationWorkspace }) => {
+  const { wpOrganization } = useAuthServiceContext();
+  return (
+    <PracticeDoorCard organization={wpOrganization.current}>
+      <div className="space-y-3">
+        <Heading level={2}>Review the invitation</Heading>
+        <p>{workspace.confirmation}</p>
+        {workspace.phase === "sign-in" ? (
+          <>
+            <p>We could not open the practice for you. Sign in to open it.</p>
+            <Link to="/login" className="btn btn-blue" onClick={() => rememberVerifiedEmail(workspace.email)}>
+              Go to the staff sign-in
+            </Link>
+          </>
+        ) : (
+          <p role="status" className="flex items-center gap-2">
+            <Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+            Opening your workspace… Keep this page open.
+          </p>
+        )}
+      </div>
+    </PracticeDoorCard>
+  );
 };
 
 type Step =
@@ -66,7 +96,8 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
 }) => {
   const { wpOrganization, login, admitSignIn, setLoggedInAs } = useAuthServiceContext();
   const practice = wpOrganization.current;
-  const navigate = useNavigate();
+  const { key: locationKey } = useLocation();
+  const setWorkspace = useSetInvitationWorkspace();
   // Sign-up is offered for any address except the invited one when it is known to have an account.
   const hasAccount = (address: string) => {
     const normalised = address.trim().toLowerCase();
@@ -91,8 +122,6 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
   const [busy, setBusy] = useState(false);
   const [noticeStage, setNoticeStage] = useState<"ask" | "code" | "done" | "closed" | null>(null);
   const onNoticeStage = useCallback((kind: "ask" | "code" | "done" | "closed") => setNoticeStage(kind), []);
-  const [joined, setJoined] = useState(false);
-  const [entryFailed, setEntryFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const session = step.kind === "answer" ? step.session : null;
@@ -156,13 +185,18 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
   // the staff client, so the accept hands back a one-time secret that answers the staff client's challenge, as
   // the owner Accept page does. Without one, or if that sign-in fails, a staff sign-in link is offered with the
   // address already in it; the membership stands either way.
-  const enterWorkspace = async (joined: { organizationId: string; practitionerId?: string; signIn?: { secret: string } | null }) => {
-    const toStaffSignIn = () => {
-      rememberVerifiedEmail(signedInEmail);
-      setEntryFailed(true);
-    };
+  const enterWorkspace = async (
+    joined: { organizationId: string; practitionerId?: string; signIn?: { secret: string } | null },
+    confirmation: string,
+  ) => {
     const secret = joined.signIn?.secret;
-    if (!secret || !signedInEmail) return toStaffSignIn();
+    const route = { locationKey, token, confirmation };
+    if (!secret || !signedInEmail) {
+      setWorkspace({ ...route, phase: "sign-in", email: signedInEmail });
+      return;
+    }
+    const attempt: InvitationWorkspace = { ...route, phase: "opening" };
+    setWorkspace(attempt);
     try {
       setLoggedInAs(undefined);
       // Admitted before the secret is answered, at the staff client it mints on; only this admission may commit it.
@@ -173,11 +207,11 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
       // read is waited out (utils/justJoinedHandoff).
       if (joined.practitionerId) rememberJustJoined(joined.organizationId, joined.practitionerId);
       await login(tokens, ticket);
-      navigate("/dashboard/home", { replace: true });
+      setWorkspace((current) => current === attempt ? { ...route, phase: "opened" } : current);
     } catch {
       // A session that never opened never spent the mark; it must not stretch a later refusal.
       forgetJustJoined();
-      toStaffSignIn();
+      setWorkspace((current) => current === attempt ? { ...route, phase: "sign-in", email: signedInEmail } : current);
     }
   };
 
@@ -363,10 +397,7 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
                 calls,
                 // The page opens the practice itself, or offers the sign-in below if it cannot.
                 afterJoining: "",
-                onJoined: (outcome) => {
-                  setJoined(true);
-                  void enterWorkspace(outcome);
-                },
+                onJoined: (outcome, confirmation) => void enterWorkspace(outcome, confirmation),
                 onStage: onNoticeStage,
                 signInWhenUsed: true,
               }}
@@ -377,12 +408,6 @@ export const ClinicianInvitationEntry = ({ token, invitedEmail, isNew = false, i
               <p>
                 You declined this invitation. If you change your mind, ask {practice?.name ?? "the practice"} to send you a new one.
               </p>
-            )}
-            {joined && entryFailed && (
-              <>
-                <p>We could not open the practice for you. Sign in to open it.</p>
-                <Link to="/login" className="btn btn-blue">Go to the staff sign-in</Link>
-              </>
             )}
           </>
         )}

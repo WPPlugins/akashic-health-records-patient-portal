@@ -69,6 +69,11 @@
   gap: 10px;
 }
 
+/* Release the time picker's pointer lock before the desk presses Book. */
+#akashic-health-records-patient-portal-root .ahr-bk-time-options[data-state="closed"] {
+  animation: none;
+}
+
 /* Book and the section buttons are the shared buttons; each section is the shared card (.ak-card). */
 
 #akashic-health-records-patient-portal-root .ahr-bk-card__title {

@@ -87,21 +87,9 @@ export const useCredentialRecoveryService = () => {
     const unlockAccount = useCallback((token: string): Promise<{ status: 'unlocked' }> =>
         post(`${API_URL}/credential-recovery/unlock`, { token }, UNAUTHENTICATED), [post]);
 
-    // POST {fhirIdentityApi}/credential-recovery/proof-session {token} -> {url, sessionId}. UNAUTHENTICATED
-    // - the second step of the "wasn't me" journey: locked patient clicks the emailed link -> this call
-    // -> redirect to `url` (Stripe hosted verification) -> Stripe returns the browser -> unlockAccount.
-    // Added retroactively (coordinator, 2026-08-04): the route didn't exist when task-10-brief.md was
-    // written (it was inserted mid-plan once the lock turned out to have no exit), so the brief's
-    // interface list never mentioned it - but the unlock page cannot start verification without it.
-    //
-    // BODY IS `{ token }` ONLY - same discipline as unlockAccount, and for the identical reason.
-    // handlers/CredentialRecovery/proof-session.ts's own header: "personKey COMES FROM THE TOKEN, NEVER
-    // THE BODY... a caller holding ANY valid unlock token could otherwise point proofing at SOMEONE
-    // ELSE's locked account and unlock it. Any extra body field (`patientId`, `personKey`,...) is
-    // inert." There is deliberately no parameter here for one - the signature itself is the guard, not
-    // just the request body.
-    const startProofSession = useCallback((token: string): Promise<{ url: string; sessionId: string }> =>
-        post(`${API_URL}/credential-recovery/proof-session`, { token }, UNAUTHENTICATED), [post]);
+    // The unlock token still determines the patient. Modal presentation only changes the response credential.
+    const startProofSession = useCallback((token: string): Promise<{ clientSecret: string }> =>
+        post(API_URL + '/credential-recovery/proof-session', { token, presentation: 'modal' }, UNAUTHENTICATED), [post]);
 
     // POST {fhirIdentityApi}/credential-recovery/staff-unlock -, THE SECOND door out of a locked
     // account, and the only one with a human in it. AUTHENTICATED and receptionist-only, exactly like

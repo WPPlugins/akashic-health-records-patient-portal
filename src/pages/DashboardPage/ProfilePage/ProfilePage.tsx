@@ -100,12 +100,15 @@ const ProfilePage = () => {
         }
 
         return (
-            <FhirPatientDisplay
-                patient={(patientState ?? currentUser.fhir) as Patient}
-                asModal={false}
-                pageTitle={title}
-                showEditButton={false}
-            />
+            <div className="space-y-3">
+                <ProofingBanner selfCheck />
+                <FhirPatientDisplay
+                    patient={(patientState ?? currentUser.fhir) as Patient}
+                    asModal={false}
+                    pageTitle={title}
+                    showEditButton={false}
+                />
+            </div>
         );
     }
 

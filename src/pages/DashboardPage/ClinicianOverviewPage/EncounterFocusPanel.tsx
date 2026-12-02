@@ -6,7 +6,7 @@ import { Card } from '../../../components/ui/card';
 import { usePatientSnapshot } from '../../../hooks/usePatientSnapshot';
 import { useAnchorView } from '../../../hooks/anchorView/useAnchorView';
 import { SnapshotChart } from '../../../components/PatientSnapshot/SnapshotChart';
-import { availableActions, NOT_CHECKED_IN_NOTE, VIDEO_STARTS_NOTE, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
+import { completedBeforeCare, dayVisitActions, NOT_CHECKED_IN_NOTE, VIDEO_STARTS_NOTE, type ActionDescriptor, type QueueItem } from './encounterLifecycle';
 import { deriveSinceLastVisit } from './sinceLastVisit';
 import { SinceLastVisit } from './SinceLastVisitCard';
 import { useEncounterActions, type PrepareVideoNotice } from './useEncounterActions';
@@ -16,6 +16,7 @@ import { FinishedVisitReference } from './EncounterChartPanel';
 import { LiveFinishConfirmDialog } from './LiveFinishConfirmDialog';
 
 const STARTED = new Set(['in-progress', 'finished', 'cancelled', 'entered-in-error']);
+const FINISHED_REFERENCE_TYPES = ['Condition', 'Encounter', 'DiagnosticReport', 'Observation', 'EpisodeOfCare', 'MedicationRequest'] as const;
 
 interface Props { item: QueueItem; patient?: Patient; onChanged?: () => void; onEnter: (encounter: Encounter, item: QueueItem) => void; }
 
@@ -32,7 +33,10 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
   // The visit as this page last wrote it, which the record's history can trail by a minute or more.
   const knownVisit = useMemo(() => (item.encounter ? [item.encounter] : undefined), [item.encounter]);
   const read = useMemo(() => (view ? { read: () => view.readOptions(), key: viewId } : undefined), [view, viewId]);
-  const { results, running } = usePatientSnapshot(patient, patient ? asOf : undefined, knownVisit, read);
+  const finished = item.status === 'finished';
+  const { results, running } = usePatientSnapshot(
+    patient, patient ? asOf : undefined, knownVisit, read, finished ? FINISHED_REFERENCE_TYPES : undefined,
+  );
   const since = useMemo(() => deriveSinceLastVisit(results), [results]);
   // Before Start this panel draws every row of each ready chart type, and the since-last-visit card from those rows;
   // the view cites only those its receipts prove.
@@ -49,7 +53,7 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
   );
   // Why a visit that has not begun offers no Start: a video visit waits for both, any other for check-in.
   const video = actions.isVideoVisit(item);
-  const waitingNote = video
+  const waitingNote = completedBeforeCare(item) ? undefined : video
     ? (['scheduled', 'arrived', 'triaged'].includes(item.status) ? VIDEO_STARTS_NOTE : undefined)
     : (item.status === 'scheduled' ? NOT_CHECKED_IN_NOTE : undefined);
 
@@ -73,7 +77,7 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
 
   const finishing = actions.finishingKey === item.key;
   const busy = actions.busyKey === item.key || finishing;
-  const offeredActions = availableActions(item.status, 'provider', false, true, video);
+  const offeredActions = dayVisitActions(item, 'provider', true, video);
   const starting = busy && offeredActions.some((action) => action.kind === 'start');
   const preparing = busy && offeredActions.some((action) => action.kind === 'prepare-video');
   const preparation = prepareNotice?.key === item.key && prepareNotice.patientId === item.patientId
@@ -129,7 +133,7 @@ export const EncounterFocusPanel: React.FC<Props> = ({ item, patient, onChanged,
 
       {/* body */}
       <div className="p-5 space-y-4">
-        {item.status === 'finished'
+        {finished
           /* A FINISHED VISIT KEEPS ITS REFERENCE (deck "Finished"; Codex P06 ruling item 2): the conditions,
              their drill-down and the way into the record stay, from this panel's own snapshot. */
           ? <FinishedVisitReference results={results} running={running} encounterId={item.encounter?.id} patientId={item.patientId} />

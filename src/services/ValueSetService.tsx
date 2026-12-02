@@ -1,3 +1,4 @@
+import { MIN_SNOMED_SEARCH_CHARS } from '../utils/searchQuery';
 import { ReactNode, useCallback, createContext, useContext, useRef } from 'react';
 import { useHttpService } from './HttpService.tsx';
 import { environment } from '../environments/environment.ts';
@@ -399,7 +400,7 @@ const API_URL = environment.apiUrl;
 export interface LoincCatalogueQuestion {
     code: string;
     text: string;
-    /** The LOINC long common name, shown in the search list only. */
+    /** The LOINC long common name, used as the display name for the code. */
     name?: string | null;
     datatype: string | null;
     answers: { code: string | null; display: string; sequence: number | null; score: number | null }[];
@@ -954,7 +955,7 @@ export const useValueSetService = () => {
     // Reuses the same $expand plumbing as fetchValueSetInternal, pointed at SNOMED's implicit ECL value set.
     const searchSnomed = useCallback(async (ecl: string, filter: string): Promise<IValueSet[]> => {
         // The terminology server requires at least 3 characters for term search (HAPI-0389).
-        if (filter.trim().length < 3) return [];
+        if (filter.trim().length < MIN_SNOMED_SEARCH_CHARS) return [];
         const vsUrl = `http://snomed.info/sct?fhir_vs=ecl/${encodeURIComponent(ecl)}`;
         const expandUrl =
             `${terminologyServerUrl}/ValueSet/$expand?url=${encodeURIComponent(vsUrl)}` +

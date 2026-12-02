@@ -1021,7 +1021,7 @@ const TaskPageForTask = ({ taskId: propTaskId, onExit, organizations, registerEx
     // response at all, the task's own `lastModified` is the fallback for a task closed some other way.
     const submittedAt = formatDateTime(existingQuestionnaireResponse
         ? submittedAtOf(existingQuestionnaireResponse)
-        : task.lastModified);
+        : task.lastModified, 'numeric');
 
     // A sent form is named for where its answers stand, not for the task's workflow code.
     const status: { label: string; tone: TaskStatusTone } =

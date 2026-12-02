@@ -45,6 +45,8 @@ import ColumnResizeHandle from './ColumnResizeHandle';
 // dropped the column grid, the builder's selection and every class below with it.
 import './QuestionnairePreview.css';
 import FileAnswer from '../../../../../components/FileAnswer/FileAnswer';
+import { fieldName, restorePublicUrlInputs } from '../builderFields';
+import { supportsPublicHiddenField } from '../../../../../utils/publicFormUrlField';
 
 interface QuestionnairePreviewProps {
     selectedItem?: ExtendedQuestionnaireItem | null;
@@ -54,6 +56,8 @@ interface QuestionnairePreviewProps {
     // Builder-only. Defaults to false so the 7 non-builder call sites -- including the patient
     // filling out their form (TaskPage) -- can never render a resize handle.
     layoutEditable?: boolean;
+    /** Public-form canvas authoring, including hidden fields and their URL settings. */
+    publicFormEditor?: boolean;
     // Builder-only, same pattern as layoutEditable: optional, no-op when omitted, so the 7
     // non-builder call sites are unaffected. Lets a reorder re-point the caller's selection to the
     // fresh (post-reset) item instead of leaving it pointed at a stale object/path.
@@ -189,7 +193,7 @@ const GroupDropZone = ({ listPath, parentLinkId }: GroupDropZoneProps) => {
     );
 };
 
-const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidation = false, elevated = false, layoutEditable = false, answerable = false, hideTitle = false, showIntroduction = false, onSelectItem, onFieldClick, renderEditorLayout, renderFieldActions, onInsertField }: QuestionnairePreviewProps) => {
+const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidation = false, elevated = false, layoutEditable = false, publicFormEditor = false, answerable = false, hideTitle = false, showIntroduction = false, onSelectItem, onFieldClick, renderEditorLayout, renderFieldActions, onInsertField }: QuestionnairePreviewProps) => {
     const [visiblePopovers, setVisiblePopovers] = useState<Record<string, boolean>>({});
     // A pending cross-group move, held while the confirm is open. Null when nothing is pending.
     //
@@ -218,6 +222,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
     const { control, watch, getValues, setValue, reset } = useFormContext();
     const spacerMargin = '24px';
     const allItemFields = getValues('item');
+    const isPublicFormCanvas = layoutEditable && publicFormEditor;
     const recordedQuantities = getValues('recordedQuantities') === true;
     const introduction = showIntroduction ? watch('description')?.trim() : undefined;
 
@@ -1177,11 +1182,18 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         return item.recordedText ? { ...template, text: item.recordedText } : template;
     };
 
-    // A field only occupies grid space if it actually renders. renderItem returns null for hidden /
-    // enableWhen-disabled items, so they must be filtered BEFORE packing -- otherwise they leave a
-    // hole in the row.
-    const isRendered = (item: ExtendedQuestionnaireItem, original: ExtendedQuestionnaireItem): boolean =>
-        !original.hidden && evaluateEnableWhen(item);
+    const resetAfterDrag = () => {
+        const draft = getValues();
+        const rebuilt = transformFromFhirQuestionnaire(transformToFhirQuestionnaire(draft, isPublicFormCanvas));
+        if (isPublicFormCanvas) restorePublicUrlInputs(draft.item, rebuilt.item);
+        reset(rebuilt);
+
+        // Re-read the selection by linkId because reset rebuilt every item and its path.
+        if (selectedItem) {
+            const fresh = findItemInTree(selectedItem.linkId, getValues('item'));
+            onSelectItem?.(fresh ?? null);
+        }
+    };
 
     // Reordering shifts sibling indices, which invalidates every item's `path` string. So a drop MUST go
     // through the same transformTo -> transformFrom -> reset() cycle Move Up/Down uses; a bare setValue would
@@ -1191,20 +1203,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
 
         setValue(listPath, moveWithinList(list, from, to));
 
-        const q = transformToFhirQuestionnaire(getValues());
-
-        reset(transformFromFhirQuestionnaire(q));
-
-        // reset() just rebuilt the whole tree with fresh objects and fresh `path` strings. selectedItem
-        // is a prop owned by the caller and still points at the OLD object/path -- if this drag moved
-        // something other than the selected item, the settings panel would silently keep reading/writing
-        // the stale path (a different field than the one highlighted). Re-derive the fresh object by
-        // linkId from the tree reset() just produced (NOT findItemInTree's default arg, which is the
-        // stale allItemFields captured at the top of this render) and re-point the caller's selection.
-        if (selectedItem) {
-            const fresh = findItemInTree(selectedItem.linkId, getValues('item'));
-            onSelectItem?.(fresh ?? null);
-        }
+        resetAfterDrag();
     };
 
     // Cross-list move: the item leaves its current parent and joins `targetParentLinkId` (null = the top
@@ -1230,16 +1229,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
 
         setValue('item', nextTree);
 
-        const q = transformToFhirQuestionnaire(getValues());
-
-        reset(transformFromFhirQuestionnaire(q));
-
-        // Same reasoning as commitReorder: re-derive the fresh object from the tree reset() just produced
-        // and re-point the caller's selection, rather than leaving it on a stale path.
-        if (selectedItem) {
-            const fresh = findItemInTree(selectedItem.linkId, getValues('item'));
-            onSelectItem?.(fresh ?? null);
-        }
+        resetAfterDrag();
     };
 
     const handleDragEnd = (event: DragEndEvent) => {
@@ -1327,6 +1317,9 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         });
     };
 
+    const hasHiddenField = (siblings: ExtendedQuestionnaireItem[]): boolean =>
+        siblings.some(item => item.hidden || hasHiddenField(item.item ?? []));
+
     // Group a sibling list into rows and wrap each field in a grid column. The original index is
     // carried alongside, because renderItem's `index` must stay the item's index in its OWN sibling
     // list -- not its position within a row.
@@ -1338,11 +1331,20 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         getOriginalItem: (item: ExtendedQuestionnaireItem) => ExtendedQuestionnaireItem,
         keyPrefix: string,
         listPath?: string,
-        parentLinkId: string | null = null
+        parentLinkId: string | null = null,
+        hiddenFieldsOnly = false
     ) => {
-        const visible = siblings
-            .map((item, index) => ({ item, original: getOriginalItem(item), index }))
-            .filter(({ item, original }) => isRendered(item, original));
+        // Filter before packing so omitted fields leave no space in the visitor's grid.
+        const visible = siblings.flatMap((item, index) => {
+            const original = getOriginalItem(item);
+            const entry = { item, original, index, inactiveGroup: false };
+            if (original.hidden) return isPublicFormCanvas ? [entry] : [];
+            if (!hiddenFieldsOnly && evaluateEnableWhen(item)) return [entry];
+            if (isPublicFormCanvas && original.type === 'group' && hasHiddenField(original.item ?? [])) {
+                return [{ ...entry, inactiveGroup: true }];
+            }
+            return [];
+        });
 
         // Sortable ids must be unique per RENDERED INSTANCE, not per linkId. A repeating group
         // (maxOccurs > 1) transforms the same template children under the same base path for every
@@ -1356,7 +1358,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
 
         const rows = packIntoRows(visible, ({ original }) => original.columnSpan).map((row, rowIndex) => (
             <div className="ahr-q-row" key={`${keyPrefix}-row-${rowIndex}`}>
-                {row.map(({ item, original, index }) => (
+                {row.map(({ item, original, index, inactiveGroup }) => (
                     layoutEditable && listPath ? (
                         <SortableColumn key={`${item.linkId}-${index}`}
                                         id={sortableId(item)}
@@ -1367,7 +1369,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                                         label={original.text || 'field'}
                                         actions={renderFieldActions?.(original)}
                                         onSelect={onFieldClick}>
-                            {renderItem(item, original, index)}
+                            {renderItem(item, original, index, inactiveGroup)}
                             <ColumnResizeHandle
                                 span={normalizeColumnSpan(original.columnSpan)}
                                 onCommit={(span) => setValue(`${item.path}.columnSpan`, span, { shouldDirty: true })}
@@ -1376,7 +1378,7 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
                     ) : (
                         <div className={`ahr-q-col ahr-q-col--span-${normalizeColumnSpan(original.columnSpan)}`}
                              key={`${item.linkId}-${index}`}>
-                            {renderItem(item, original, index)}
+                            {renderItem(item, original, index, inactiveGroup)}
                         </div>
                     )
                 ))}
@@ -1394,9 +1396,27 @@ const QuestionnairePreview = ({ selectedItem, showVersion = false, ignoreValidat
         );
     };
 
-    const renderItem = (item: ExtendedQuestionnaireItem, original: ExtendedQuestionnaireItem, index: number) => {
-        if (original.hidden || !evaluateEnableWhen(item)) {
-            return null;
+    const renderItem = (item: ExtendedQuestionnaireItem, original: ExtendedQuestionnaireItem, index: number, inactiveGroup: boolean) => {
+        if (original.hidden || inactiveGroup) {
+            const itemPath = `${item.path}.item`;
+            const status = inactiveGroup ? 'Inactive group'
+                : supportsPublicHiddenField(original) ? 'Hidden' : 'Hidden setting unavailable';
+            return (
+                <div id={`item-${item.linkId}`}
+                     className={`ahr-q-item${selectedItem?.linkId === item.linkId ? ' selected-item' : ''}`}>
+                    <button type="button" className="ahr-q-hidden-field" onClick={() => onFieldClick?.(item.linkId)}>
+                        <span>{fieldName(original)}</span>{' '}
+                        <span className="ahr-q-hidden-label">{status}</span>
+                    </button>
+                    {original.type === 'group' && (
+                        <div className="ahr-q-group-children">
+                            {original.item?.length
+                                ? renderRows(original.item, getOriginal, item.linkId, itemPath, item.linkId, true)
+                                : onInsertField && <GroupDropZone listPath={itemPath} parentLinkId={item.linkId}/>}
+                        </div>
+                    )}
+                </div>
+            );
         }
 
         if (original.type === 'group') {

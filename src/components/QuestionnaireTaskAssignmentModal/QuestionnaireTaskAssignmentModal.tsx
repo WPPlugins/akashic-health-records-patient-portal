@@ -1,12 +1,13 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuthServiceContext } from '../../services/AuthService';
 import { isSaveRetired, outcomeUnknown, useSaveScope } from '../../utils/saveOperation';
+import { viewerEpoch } from '../../utils/writeThroughHold';
 import { SelectControl } from "../ui/select-control";
 import { Spinner } from "../ui/spinner";
 import { DismissibleAlert } from '../ui/dismissible-alert';
 import { Flex, FlexItem } from '../ui/flex';
 import { Modal } from '../ui/wp-modal-shim';
-import { Patient, Questionnaire, Task } from 'fhir/r4';
+import { Appointment, Patient, Questionnaire, Task } from 'fhir/r4';
 import { useFhirQuestionnaires } from '../../hooks';
 import { usePublicQuestionnaireIds } from '../../hooks/usePublicQuestionnaireIds';
 import { isPublicFormDraft } from '../../utils/publicFormKind';
@@ -18,6 +19,7 @@ import { TaskPrioritySelect, type TaskPriority } from '../TaskPrioritySelect/Tas
 interface QuestionnaireTaskAssignmentModalProps {
     isOpen: boolean;
     patient: Patient;
+    appointment?: Appointment;
     onClose: () => void;
     onAssigned?: (task: Task) => void;
     onPrepared?: (questionnaire: Questionnaire, priority: TaskPriority) => void | Promise<void>;
@@ -51,17 +53,24 @@ const ASSIGNABLE_STATUS = 'active';
 
 const ASSIGNMENT_UNCONFIRMED = 'We are not sure this questionnaire was assigned. Try again. It will not be added twice.';
 const ASSIGNMENT_WITHHELD = "This questionnaire was assigned, but it cannot be shown here. Close this and check the patient's tasks before assigning it again.";
-// Assignments sent without a Task in reply, by viewer, practice, patient and form, with exactly what was sent. Held from
+// Assignments sent without a Task in reply, by viewer, practice, patient, visit and form. Held from
 // the moment a send is handed off, so leaving before the answer frees nothing. Until that same send is answered with a
 // Task it is the only one this form can send for this patient, so the server matches it to the first instead of adding
 // another: a renamed form or patient, or a changed priority, would ask for a new one. Kept across openings; a reload
 // starts afresh. `saved` marks a send the server confirmed but withheld.
-type HeldAssignment = { priority: TaskPriority; questionnaire: Questionnaire; patient: Patient; saved?: boolean };
+type HeldAssignment = {
+    priority: TaskPriority;
+    questionnaire: Questionnaire;
+    patient: Patient;
+    appointment?: Appointment;
+    saved?: boolean;
+};
 const unconfirmedAssignments = new Map<string, HeldAssignment>();
 
 export const QuestionnaireTaskAssignmentModal = ({
     isOpen,
     patient,
+    appointment,
     onClose,
     onAssigned,
     onPrepared,
@@ -76,7 +85,8 @@ export const QuestionnaireTaskAssignmentModal = ({
     const { createQuestionnaireTask } = useTaskServiceContext();
     const { currentUser, wpOrganization, USER_ROLES, availableWorkspaces } = useAuthServiceContext();
     const viewerKey = `${currentUser?.fhir?.resourceType ?? ''}/${currentUser?.fhir?.id ?? ''}|${wpOrganization?.current?.id ?? ''}|${patient.id ?? ''}`;
-    const scope = useSaveScope(viewerKey, () => setSubmitting(false));
+    const assignmentScope = `${viewerKey}|${appointment?.id ?? ''}`;
+    const scope = useSaveScope(assignmentScope, () => setSubmitting(false));
     // Forms is open to Administrators and Platform Managers; anyone else is told who to ask.
     const formsHelp = (step: string) => availableWorkspaces?.some((workspace) => workspace === USER_ROLES.ADMIN)
         ? `To ${step}, go to Practice > Forms in the Administrator workspace.`
@@ -92,6 +102,7 @@ export const QuestionnaireTaskAssignmentModal = ({
     } = useFhirQuestionnaires({
         autoLoad: isOpen,
         pageSize: 100,
+        fresh: { scope: `${viewerKey}|${viewerEpoch()}`, organizationId: wpOrganization?.current?.id },
         errorMessage: 'We could not load the questionnaires'
     });
     // Public forms are website content and are never offered here; nothing is offered until that is known.
@@ -204,9 +215,9 @@ export const QuestionnaireTaskAssignmentModal = ({
         setSubmitting(true);
         setError(undefined);
         const operationToastId = operationStatusToast.saving();
-        const key = `${viewerKey}|${selectedQuestionnaire.id}`;
+        const key = `${assignmentScope}|${selectedQuestionnaire.id}`;
         const prior = unconfirmedAssignments.get(key);
-        const sent: HeldAssignment = prior ?? { priority, questionnaire: selectedQuestionnaire, patient };
+        const sent: HeldAssignment = prior ?? { priority, questionnaire: selectedQuestionnaire, patient, appointment };
         unconfirmedAssignments.set(key, sent);
         const operation = scope.start();
 
@@ -217,6 +228,7 @@ export const QuestionnaireTaskAssignmentModal = ({
                 patient: sent.patient,
                 questionnaire: sent.questionnaire,
                 priority: sent.priority,
+                appointment: sent.appointment,
                 transport: operation.transport,
             }), true);
             // Only a Task confirms the assignment; a saved-but-withheld receipt is not one.
@@ -253,7 +265,7 @@ export const QuestionnaireTaskAssignmentModal = ({
 
     // A held assignment keeps the priority it was sent with, and says why, every time its form is chosen. Only a new
     // assignment is held: editing a task already set up for a visit goes through onPrepared and keeps its own priority.
-    const held = !onPrepared && selectedQuestionnaireId ? unconfirmedAssignments.get(`${viewerKey}|${selectedQuestionnaireId}`) : undefined;
+    const held = !onPrepared && selectedQuestionnaireId ? unconfirmedAssignments.get(`${assignmentScope}|${selectedQuestionnaireId}`) : undefined;
     const heldPriority = held?.priority;
     const heldWords = held?.saved ? ASSIGNMENT_WITHHELD : ASSIGNMENT_UNCONFIRMED;
     const holdNotice = held && !submitting && error !== heldWords ? heldWords : undefined;

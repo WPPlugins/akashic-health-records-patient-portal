@@ -1,5 +1,5 @@
 import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
-import { MY_PROFILE_PATH, patientHomeDestinations, type PatientDestination, type SidebarMenuItem } from "../../patientNav.tsx";
+import { MY_PROFILE_PATH, PATIENT_PROFILE_GROUP_LABEL, patientHomeDestinations, type PatientDestination, type SidebarMenuItem } from "../../patientNav.tsx";
 
 /**
  * The patient's own record, in the patient's own words..
@@ -169,7 +169,7 @@ export const PATIENT_RECORD_SECTIONS: PatientRecordSection[] = [
 /** A shortcut from the record to the account profile. */
 export const PROFILE_SECTION = {
   id: "details",
-  label: PATIENT_PAGE_LABELS.profile,
+  label: PATIENT_PROFILE_GROUP_LABEL,
   // The page the drawer opens, not the chart's copy of it at `/dashboard/patient/profile`.
   to: MY_PROFILE_PATH,
   keywords: ["profile", "address", "phone", "name", "date of birth", "contact"],

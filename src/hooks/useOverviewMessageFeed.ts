@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Communication, CommunicationRequest, Practitioner, Reference } from 'fhir/r4';
 import {
   useAuthServiceContext,
@@ -24,7 +24,7 @@ import { latestMessageIn, owesMyReply } from '../pages/DashboardPage/Receptionis
 import { markNoReplyNeeded } from '../utils/messageDismissal';
 import { namedSend, type SendOperation } from '../utils/messaging/sendOperation';
 
-export const useOverviewMessageFeed = () => {
+const useLocalOverviewMessageFeed = (enabled: boolean) => {
   const { currentUser } = useAuthServiceContext();
   const {
     createCommunication, createCommunicationForThread, fetchCommunicationByThread,
@@ -44,7 +44,7 @@ export const useOverviewMessageFeed = () => {
     patientCommunicationRequests, staffCommunicationRequests,
     getMessagesForRequest, getUnreadCountForRequest, loading: directLoading,
     communicationDataLoaded, notPermitted, error: directError,
-  } = useCommunicationManager();
+  } = useCommunicationManager({ autoLoad: enabled });
   // `loading` starts false before the first read, so the first frame would otherwise count as an empty inbox.
   const directSettled = communicationDataLoaded || notPermitted || directError !== undefined;
   // How the inbox read ended, so a failed or incomplete one is never taken for an empty inbox.
@@ -123,17 +123,27 @@ export const useOverviewMessageFeed = () => {
   const [patientNames, setPatientNames] = useState<Record<string, string>>({});
   const [nonce, setNonce] = useState(0); // bump to refetch collab summaries
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
+  const teamReadStarted = useRef(false);
+  const refreshTeamsOnEntry = useCallback(() => {
+    // A cold entry shares the read about to start. A later entry needs a fresh answer.
+    if (!teamReadStarted.current) return;
+    setCollabLoading(true);
+    refresh();
+  }, [refresh]);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     const run = async () => {
       if (capabilityState === 'loading') return;
       if (!teamsReadable) {
+        teamReadStarted.current = false;
         setSummaries([]);
         setCollabIncomplete(false);
         setCollabLoading(false);
         return;
       }
+      teamReadStarted.current = true;
       setCollabLoading(true);
       try {
         const teams = await listTeams();
@@ -159,12 +169,13 @@ export const useOverviewMessageFeed = () => {
     };
     void run();
     return () => { cancelled = true; };
-  }, [listTeams, capabilityState, teamsReadable, fetchCommunicationByThread, hasReadReceiptForReference, selfRef, receiptRef, selfId, nonce]);
+  }, [enabled, listTeams, capabilityState, teamsReadable, fetchCommunicationByThread, hasReadReceiptForReference, selfRef, receiptRef, selfId, nonce]);
 
   // resolve each team's patient display name (deduped, cached, best-effort)
   const neededPatientIds = useMemo(() => Array.from(new Set(summaries.map((s) => s.patientId))), [summaries]);
   const requestedNamesRef = useRef<Set<string>>(new Set());
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     neededPatientIds.forEach((pid) => {
       if (requestedNamesRef.current.has(pid)) return;
@@ -174,7 +185,7 @@ export const useOverviewMessageFeed = () => {
         .catch(() => { requestedNamesRef.current.delete(pid); }); // allow a later refresh to retry
     });
     return () => { cancelled = true; };
-  }, [neededPatientIds, fetchPatient]);
+  }, [enabled, neededPatientIds, fetchPatient]);
 
   const collabRows = useMemo<OverviewRawRow[]>(() => {
     const rows: OverviewRawRow[] = [];
@@ -285,5 +296,22 @@ export const useOverviewMessageFeed = () => {
     sendReply,
     dismissThread,
     refresh,
+    refreshTeamsOnEntry,
   };
 };
+
+export const OverviewMessageFeedContext = createContext<ReturnType<typeof useLocalOverviewMessageFeed> | undefined>(undefined);
+
+export function useOverviewMessageFeed({ refreshOnEntry = false, enabled = true } = {}) {
+  const sharedFeed = useContext(OverviewMessageFeedContext);
+  const localFeed = useLocalOverviewMessageFeed(enabled && sharedFeed === undefined);
+  const refreshTeamsOnEntry = sharedFeed?.refreshTeamsOnEntry;
+  const requestedEntry = useRef<typeof refreshTeamsOnEntry>();
+  useLayoutEffect(() => {
+    // Hide a stale all-clear before paint. An effect replay is still the same entry.
+    if (!enabled || !refreshOnEntry || !refreshTeamsOnEntry || requestedEntry.current === refreshTeamsOnEntry) return;
+    requestedEntry.current = refreshTeamsOnEntry;
+    refreshTeamsOnEntry();
+  }, [enabled, refreshOnEntry, refreshTeamsOnEntry]);
+  return sharedFeed ?? localFeed;
+}

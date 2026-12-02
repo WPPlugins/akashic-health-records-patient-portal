@@ -10,6 +10,8 @@ export interface PaginatorConfig {
     debounceMs?: number;
     refreshOnReturn?: boolean;
     preserveSearchCase?: boolean;
+    /** A list backed by several spellings can find the same record on more than one page. */
+    deduplicateById?: boolean;
     /** Keep search text in memory while filters change within this viewer's scope. */
     privateSearchScope?: string;
 }
@@ -58,12 +60,15 @@ export interface PaginatorActions {
     ) => void;
 }
 
+type ItemIdsByPage = Map<string, Set<string>>;
+
 const globalPaginatorStates = new Map<string, {
     bundle: Bundle<any> | null;
     items: any[];
     pages: string[];
     searchQuery: string;
     displaySearchQuery: string;
+    itemIdsByPage: ItemIdsByPage;
 }>();
 
 // Contexts explicitly marked stale (e.g. after creating a new item on a different route). The next
@@ -102,6 +107,32 @@ export const usePaginatorService = () => {
     const lastInitializedStateKey = useRef<string>('');
     // Only the newest request may fill the list: a slow answer for "ad" never lands under "ada".
     const latestLoad = useRef(0);
+    const itemIdsByPage = useRef<ItemIdsByPage>(new Map());
+
+    const itemsForPage = useCallback((list: any[], pageStack: string[], deduplicateById?: boolean): any[] => {
+        if (!deduplicateById) return list;
+
+        const previousPages: ItemIdsByPage = new Map();
+        const seen = new Set<string>();
+        for (const page of pageStack.slice(0, -1)) {
+            const ids = itemIdsByPage.current.get(page);
+            if (!ids) continue;
+            previousPages.set(page, ids);
+            for (const id of ids) seen.add(id);
+        }
+
+        const currentIds = new Set<string>();
+        const distinct = list.filter(item => {
+            const id = item?.id;
+            if (typeof id !== 'string' || !id) return true;
+            if (seen.has(id) || currentIds.has(id)) return false;
+            currentIds.add(id);
+            return true;
+        });
+        previousPages.set(pageStack.at(-1) ?? '', currentIds);
+        itemIdsByPage.current = previousPages;
+        return distinct;
+    }, []);
 
     const saveToGlobalState = (
         bundle: Bundle<any> | null,
@@ -116,7 +147,8 @@ export const usePaginatorService = () => {
             items,
             pages,
             searchQuery,
-            displaySearchQuery
+            displaySearchQuery,
+            itemIdsByPage: itemIdsByPage.current,
         });
     };
 
@@ -150,14 +182,14 @@ export const usePaginatorService = () => {
         try {
             const fetchedBundle = await currentFetchFunction(currentConfig.pageSize!, pageParam, query);
             if (ticket !== latestLoad.current) return null;
-            const itemList = unpackBundle(fetchedBundle);
+            const pagesToSave = updatedPages ?? pages;
+            const itemList = itemsForPage(unpackBundle(fetchedBundle), pagesToSave, currentConfig.deduplicateById);
 
             setBundle(fetchedBundle);
             setItems(itemList);
             setReadFailure(null);
             if (!quiet && !currentConfig.privateSearchScope) updateQueryParams(query);
 
-            const pagesToSave = updatedPages || pages;
             if (!currentConfig.privateSearchScope) saveToGlobalState(fetchedBundle, itemList, pagesToSave, query, query);
 
             return fetchedBundle;
@@ -186,7 +218,7 @@ export const usePaginatorService = () => {
                 setRefreshing(false);
             }
         }
-    }, [currentFetchFunction, currentConfig, searchQuery, unpackBundle, pages, currentStateKey]);
+    }, [currentFetchFunction, currentConfig, searchQuery, unpackBundle, itemsForPage, pages, currentStateKey]);
 
     const search = (value: string) => {
         setDisplaySearchQuery(value);
@@ -260,6 +292,7 @@ export const usePaginatorService = () => {
         setSearchQuery('');
         setDisplaySearchQuery('');
         setPages(['']);
+        itemIdsByPage.current = new Map();
         globalPaginatorStates.delete(currentStateKey);
         lastInitializedStateKey.current = '';
     };
@@ -368,6 +401,7 @@ export const usePaginatorService = () => {
             setBundle(existingState.bundle);
             setItems(existingState.items);
             setPages(existingState.pages);
+            itemIdsByPage.current = existingState.itemIdsByPage;
             setSearchQuery(existingState.searchQuery);
             setDisplaySearchQuery(existingState.displaySearchQuery);
 
@@ -401,6 +435,8 @@ export const usePaginatorService = () => {
             }
 
             globalPaginatorStates.delete(stateKey);
+            itemIdsByPage.current = new Map();
+            if (finalConfig.deduplicateById) setPages(['']);
 
             const loadInitialPage = async () => {
                 const ticket = ++latestLoad.current;
@@ -408,7 +444,7 @@ export const usePaginatorService = () => {
                 try {
                     const fetchedBundle = await fetchFunction(finalConfig.pageSize!, undefined, searchParam);
                     if (ticket !== latestLoad.current) return;
-                    const itemList = unpackBundle(fetchedBundle);
+                    const itemList = itemsForPage(unpackBundle(fetchedBundle), [''], finalConfig.deduplicateById);
 
                     setBundle(fetchedBundle);
                     setItems(itemList);
@@ -427,7 +463,7 @@ export const usePaginatorService = () => {
         }
 
         lastInitializedStateKey.current = stateKey;
-    }, [location, navigate, unpackBundle, currentFetchFunction, currentConfig.privateSearchScope, displaySearchQuery]);
+    }, [location, navigate, unpackBundle, itemsForPage, currentFetchFunction, currentConfig.privateSearchScope, displaySearchQuery]);
 
     const state: PaginatorState<any> = {
         items,

@@ -1,12 +1,16 @@
 import type { Appointment, Encounter } from 'fhir/r4';
+import { referenceTarget } from './referenceTarget';
 
 export type AppointmentStartOf = (reference: string | undefined) => string | undefined;
 
 /** Looks up a booked start by "Appointment/<id>", for visits whose own record carries no time. */
 export const appointmentStartOf = (appointments: readonly Appointment[] | undefined): AppointmentStartOf => {
     const starts = new Map<string, string>((appointments ?? []).flatMap((appointment) =>
-        appointment.id && appointment.start ? [[`Appointment/${appointment.id}`, appointment.start] as const] : []));
-    return (reference) => (reference ? starts.get(reference) : undefined);
+        appointment.id && appointment.start ? [[appointment.id, appointment.start] as const] : []));
+    return (reference) => {
+        const id = referenceTarget(reference, 'Appointment')?.id;
+        return id ? starts.get(id) : undefined;
+    };
 };
 
 /**

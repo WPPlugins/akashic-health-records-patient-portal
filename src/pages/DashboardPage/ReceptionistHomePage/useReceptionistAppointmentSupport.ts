@@ -15,6 +15,10 @@ import { isDeskTaskStatusUnconfirmed, isDiagnosticOrderTask, isFrontDeskWorkspac
   unconfirmDeskTaskStatus } from "../../../utils/deskDiagnosticTasks";
 import { LAB_RELEASED_EVENT, LAB_RETURNED_EVENT } from "../../../utils/diagnosticOrderQueue";
 import { runWithConcurrencyLimit } from "../../../utils/runWithConcurrencyLimit";
+import { reconcileAppointmentRows } from "../../../utils/writeThroughHold";
+import { appointmentInQuery } from "../../../utils/appointmentHoldScope";
+import { isCutoffBound } from "../../../utils/searchTruncation";
+import { isReferralTask } from "../../../utils/referralQueue";
 import { holdBroadcastTask } from "./receptionistAppointmentBroadcast";
 
 type ReceptionistAppointmentSupport = {
@@ -34,7 +38,8 @@ const TASKS_UNAVAILABLE_MESSAGE = "We could not load tasks for this appointment.
 const TASK_READS_AT_ONCE = 3;
 // The server could not check, or saw the check move, which says nothing about the agreements.
 const STANDING_NOT_DECIDED = new Set(["CLINICAL_STANDING_UNAVAILABLE", "CLINICAL_STANDING_CHANGED"]);
-const showDeskTask = (task: Task) => DISPLAY_APPOINTMENT_TASK_STATUSES.has(task.status) || isDeskTaskStatusUnconfirmed(task);
+const showDeskTask = (task: Task) =>
+  !isReferralTask(task) && (DISPLAY_APPOINTMENT_TASK_STATUSES.has(task.status) || isDeskTaskStatusUnconfirmed(task));
 
 const codeOf = (error: HttpError): unknown => (error.body as { code?: unknown } | undefined)?.code;
 
@@ -281,7 +286,8 @@ export const useReceptionistPatientAppointments = (
         return;
       }
 
-      setRead({ patientId, appointments: dedupedAppointments });
+      setRead({ patientId, appointments: reconcileAppointmentRows(dedupedAppointments,
+        (appointment) => appointmentInQuery(appointment, { patientId }), isCutoffBound(bundle)) });
     } catch (appointmentsError) {
       console.error(
         `Failed to load appointment history for Patient/${patientId}:`,

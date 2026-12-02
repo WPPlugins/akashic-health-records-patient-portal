@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Spinner } from "../../components/ui/spinner";
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { signInReturnPath } from '../../components/SignInReturn/signInReturn.tsx';
 import { getNotificationLinkToken } from '../../utils/notificationLink';
 import { InputControl } from '../../components/ui/input-control';
@@ -16,6 +16,7 @@ import type { ChallengeNameType } from '@aws-sdk/client-cognito-identity-provide
 import { Patient } from 'fhir/r4';
 import { RelatedPatientSelector } from '../../components';
 import { isPatientExperience } from '../../utils/mountContext';
+import { isHostedMount } from '../../utils/hostedMount';
 import PracticeDoorCard from './PracticeDoorCard';
 import { peekSignInHandoff, takeSignInHandoff } from '../../utils/verifiedEmailHandoff';
 import { environment } from '../../environments/environment';
@@ -869,7 +870,12 @@ const LoginPage = () => {
             </Heading>
 
             {!isPatientExperience() && authMode !== 'patient-selection' && (
-                <p className="login-code-sent mt-3">{STAFF_INVITATION_HELP}</p>
+                <div className="login-code-sent mt-3">
+                    <p>{STAFF_INVITATION_HELP}</p>
+                    {isHostedMount() && authMode === 'signin' && (
+                        <Link to="/practice-invitations" className="ak-link">Accept a practice administrator invitation</Link>
+                    )}
+                </div>
             )}
 
             {/* CARD 288, CONDITION 3 — NEVER SILENT. Landing on a login screen with no

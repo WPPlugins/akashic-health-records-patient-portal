@@ -64,9 +64,11 @@ export const FrontDeskQueueRow = ({ row, now, onOpen, photo }: FrontDeskQueueRow
         ) : row.detail}
       </div>
 
-      <div className={`ahr-fd-row__state ak-row__state ak-row__state--${row.state.tone}`}>{row.state.label}</div>
+      <div className={`ahr-fd-row__state ak-row__state ak-row__state--${row.state.tone}`}>
+        {row.action?.kind === 'check-out' ? <span className="underline underline-offset-2">{row.state.label}</span> : row.state.label}
+      </div>
 
-      <div className="ahr-fd-row__age ak-row__age">{elapsed}</div>
+      <div className="ahr-fd-row__age ak-row__age">{elapsed && row.rail === 'checkout' ? `Ended ${elapsed} ago` : elapsed}</div>
     </div>
   );
 };

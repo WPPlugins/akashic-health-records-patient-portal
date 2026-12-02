@@ -57,6 +57,14 @@ export const statusToBucket = (status: QueueStatus, tier: ClinicalTier = 'provid
   return 'later';
 };
 
+/** Today's booking can be complete while its encounter is still open for documentation. */
+export const dayBucketFor = (item: QueueItem, tier: ClinicalTier, rooming = true): BucketKey =>
+  item.appointment?.status === 'fulfilled' ? 'seen' : statusToBucket(item.status, tier, encounterHasRoom(item.encounter), rooming);
+
+export const completedBeforeCare = (item: QueueItem): boolean =>
+  item.appointment?.status === 'fulfilled'
+    && (item.status === 'scheduled' || item.status === 'arrived' || item.status === 'triaged');
+
 export const practitionerReferenceSet = (
   practitionerId: string,
   practitionerRoleIds: string[] = [],
@@ -308,6 +316,16 @@ export interface ActionDescriptor {
 export const NOT_CHECKED_IN_NOTE = 'Not checked in yet. The visit can start once the front desk checks the patient in.';
 // A video visit is never checked in at the desk: the server starts it once both are in the call.
 export const VIDEO_STARTS_NOTE = 'The video visit starts when you and the patient both join the call.';
+
+/** A desk completion blocks Start and prep actions. An open encounter still owns its note actions. */
+export const dayVisitActions = (
+  item: QueueItem,
+  tier: ClinicalTier,
+  rooming = true,
+  virtual = false,
+): ActionDescriptor[] => completedBeforeCare(item)
+  ? [{ kind: 'open-chart', label: 'Open chart', variant: 'outline', primary: true }]
+  : availableActions(item.status, tier, encounterHasRoom(item.encounter), rooming, virtual);
 
 export const availableActions = (
   status: QueueStatus,

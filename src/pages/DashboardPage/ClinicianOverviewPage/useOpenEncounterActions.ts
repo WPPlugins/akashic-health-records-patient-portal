@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { isRecordChanged } from '../../../utils/recordChanged';
 import { moveEncounter, OPEN_ENCOUNTER_STATUSES, VISIT_CHANGED_MESSAGE } from '../../../utils/encounterChange';
-import type { Encounter } from 'fhir/r4';
-import { SETTLEMENT_PENDING_MESSAGE, useEncounterServiceContext } from '../../../services/EncounterService';
+import type { ClinicalImpression, Encounter } from 'fhir/r4';
+import { FINISH_VISIT_AFTER_NOTE_MESSAGE, SETTLEMENT_PENDING_MESSAGE, useEncounterServiceContext, type FinishSavedVisitAnswer } from '../../../services/EncounterService';
 import { toast } from 'sonner';
 import { useEncounterNotesContext, type NoteNeedsReviewError } from './EncounterNotesContext';
 import { useActiveEncounterContext } from './ActiveEncounterContext';
@@ -78,7 +78,7 @@ interface OpenEncounterActionsOptions {
 }
 
 export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActionsOptions) => {
-  const { changeEncounter } = useEncounterServiceContext();
+  const { changeEncounter, finishSavedVisit } = useEncounterServiceContext();
   const notes = useEncounterNotesContext();
   const { active: open, replaceActive } = useActiveEncounterContext();
   const [busy, setBusy] = useState(false);
@@ -103,12 +103,19 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
     const operation = scope.start();
     setMissingSourceFor(undefined);
     setBusy(true);
-    // Commit the clinical-note draft FIRST - one FHIR write. If it fails, do NOT finish: the draft stays
-    // in memory (nothing lost) so the provider can retry rather than finishing a visit without its note.
+    const { patientId } = open.item;
+    const encounterId = open.encounter.id as string;
+    let combined: FinishSavedVisitAnswer | undefined;
+    const completeWithVisit = finishSavedVisit && (async (note: ClinicalImpression, version: string) => {
+      combined = await finishSavedVisit(patientId, encounterId, note, version, operation.transport);
+      return combined.note;
+    });
     try {
       // A Finish pressed just after Start can arrive before the workspace has read this visit's note.
-      await operation.step(() => notes.ensureLoaded({ resourceType: 'Patient', id: open.item.patientId }, open.encounter.id as string));
-      await operation.step(() => notes.commit(open.item.patientId, open.encounter.id as string, operation.transport, true), true);
+      await operation.step(() => notes.ensureLoaded({ resourceType: 'Patient', id: patientId }, encounterId));
+      await operation.step(() => completeWithVisit
+        ? notes.commit(patientId, encounterId, operation.transport, true, completeWithVisit)
+        : notes.commit(patientId, encounterId, operation.transport, true), true);
     } catch (err) {
       if (isSaveRetired(err) || !operation.belongs()) return;
       if ((err as { name?: unknown } | null)?.name === 'NoteSourceRequiredError') {
@@ -126,10 +133,11 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
     // 2026-09-30: a diagnosis filed mid-visit linked itself to the encounter (v3), and Finish PUT the v1
     // copy and erased the link. A failed read writes nothing; the held copy would be the defect again.
     // Written over the version read, so a change landing after the read is not erased either.
-    let written: Encounter | undefined;
-    let settlementPending = false;
+    let written = combined?.encounter;
+    let settlementPending = combined?.settlementPending ?? false;
     try {
-      written = await operation.step(() => changeEncounter(open.encounter.id as string, moveEncounter(
+      if (combined && !written) window.alert(FINISH_VISIT_AFTER_NOTE_MESSAGE);
+      if (!combined) written = await operation.step(() => changeEncounter(encounterId, moveEncounter(
         OPEN_ENCOUNTER_STATUSES, 'finished',
         (stored) => ({ period: { ...stored.period, end: new Date().toISOString() } }),
       ), { transport: operation.transport, onSettlementPending: () => { settlementPending = true; } }), true);
@@ -144,7 +152,7 @@ export const useOpenEncounterActions = ({ onChanged, onExit }: OpenEncounterActi
       else toast.success('Visit finished.');
     }
     setBusy(false); onChanged(written); if (written) onExit(open.item.key);
-  }, [open, activeKey, changeEncounter, notes, onChanged, onExit, scope]);
+  }, [open, activeKey, changeEncounter, finishSavedVisit, notes, onChanged, onExit, scope]);
 
   const finish = useCallback(async (admission?: FinishAdmission) => {
     if (!open) return;

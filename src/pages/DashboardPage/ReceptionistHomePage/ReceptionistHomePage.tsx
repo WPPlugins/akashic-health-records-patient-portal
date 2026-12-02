@@ -3,6 +3,7 @@ import { DeskBookingDescription } from "./DeskBookingDescription";
 import { DismissibleAlert } from '../../../components/ui/dismissible-alert';
 import { Spinner } from "../../../components/ui/spinner";
 import { isSearchTruncated } from '../../../utils/fetchAllPagesAsBundle';
+import { isCutoffBound } from '../../../utils/searchTruncation';
 import { noteCheckIn } from '../../../utils/recentCheckIns';
 import { calendarDateInZone, dayOfWeekOf, fhirCalendarDate, formatInstantForViewer, intervalEndDate, resolveBookingTimeZone, viewerDiffersFromPractice, viewerTimeZone, zonedWallClockToInstant } from '../../../utils/practiceTimezone';
 import { scheduleEventTimeText } from '../SchedulesPage/staffScheduleEvents';
@@ -55,6 +56,7 @@ import { treatmentAgreementRefusal } from "../../../utils/treatmentAgreementRefu
 import type { ReceptionistAppointmentStatus } from "./receptionistAppointmentStatus.ts";
 import {
   buildFrontDeskQueues,
+  formatMinutesLate,
   frontDeskBoardIsLoading,
   frontDeskBoardKey,
   frontDeskCountsAreRead,
@@ -66,6 +68,7 @@ import {
   appointmentsNeedingEncounters,
   appointmentsTheSlotsMissed,
   frontDeskBoardAppointments,
+  isToday,
   keepUnanswered,
   isOnFrontDeskBoard,
 } from "./frontDeskDay";
@@ -77,12 +80,13 @@ import { useFormSubmissionNotificationContext } from "../../../services/FormSubm
 import { buildFormSubmissionItems, buildReplyRail, isSelf, isStaffSide, type ReplyRail } from "./frontDeskRail";
 import { isDismissedBy } from "../../../utils/messageDismissal";
 import { useThreadPassIndex } from "../../../utils/messaging/threadPasses";
-import {
-  extractAppointmentFromBroadcast,
-  mergeBroadcastAppointment,
-} from "./receptionistAppointmentBroadcast";
-import { holdDelete, holdWrite, newestById, overlayHeld, sameViewerSince, startSearch } from "../../../utils/writeThroughHold";
+import { mergeBroadcastAppointment } from "./receptionistAppointmentBroadcast";
+import { readDayEvent } from "../../../utils/liveDayEvents";
+import { newestById, overlayHeld, reconcileAppointmentRows, sameViewerSince, startRead, startSearch } from "../../../utils/writeThroughHold";
+import { useListOwner } from "../../../hooks/useListOwner";
+import { useAppointmentBroadcastOrder } from "../../../hooks/useAppointmentBroadcastOrder";
 import { useLifetime } from "../../../hooks/useLifetime";
+import { useRereadOnReturn } from "../../../hooks/useRereadOnReturn";
 import {
   useAppointmentServiceContext,
   useAuthServiceContext,
@@ -235,6 +239,7 @@ const OVERDUE_RETENTION_STATUSES = new Set<FhirAppointment["status"]>([
   "waitlist",
 ]);
 
+
 const getLocalDayRange = (date = new Date()) => {
   const start = new Date(date);
   start.setHours(0, 0, 0, 0);
@@ -322,7 +327,7 @@ export const ReceptionistLateAppointmentNotice = ({
   return (
     <div className="ak-toast ak-toast--error ahr-late-toast" role="status" data-testid="late-appointment-toast">
       <button type="button" className="ahr-late-toast__open" onClick={onOpen}>
-        <b className="ak-toast__title ahr-late-toast__title">{patientName} is {minutesLate} minutes late</b>
+        <b className="ak-toast__title ahr-late-toast__title">{patientName} is {formatMinutesLate(minutesLate)}</b>
         <span className="ak-toast__body ahr-late-toast__line">
           {[at, practitioner ? `with ${practitioner}` : ""].filter(Boolean).join(" ")}
         </span>
@@ -557,7 +562,7 @@ export default function ReceptionistHomePage() {
   const {
     newFormSubmissionsCount, newFormSubmissions, newFormSubmissionsStatus, refresh: refreshNewForms,
   } = useFormSubmissionNotificationContext();
-  const { subscribe, unsubscribe } = useWebSocketServiceContext();
+  const { subscribe, unsubscribe, recoveryCount = 0 } = useWebSocketServiceContext();
   const { filterAndUnpackBundle } = useFhirServiceContext();
   const { setPatientState, fetchPatient } = usePatientServiceContext();
   const { canView, activeWorkspace } = useStaffPermissionServiceContext();
@@ -626,6 +631,7 @@ export default function ReceptionistHomePage() {
  */
   const showBoardIncompleteBanner = boardIncomplete && !loadingAppointments;
   const [appointments, setAppointments] = useState<FhirAppointment[]>([]);
+  const acceptAppointmentBroadcast = useAppointmentBroadcastOrder(appointments, currentOrganization?.id ?? wpOrganization?.current?.id);
   const [appointmentSchedulesById, setAppointmentSchedulesById] = useState<Record<string, Schedule>>({});
   const [savedBlocks, setSavedBlocks] = useState<SavedBlockPins>({});
   const [showBookingModal, setShowBookingModal] = useState(false);
@@ -851,6 +857,8 @@ export default function ReceptionistHomePage() {
 
   // The practice and day the counts last fully answered for; a re-read of that same board keeps them.
   const boardKey = frontDeskBoardKey(currentOrganization?.id ?? wpOrganization?.current?.id, deskClock);
+  const { owner: boardOwner, live: isBoardCurrent } = useListOwner(boardKey);
+  const recoveredOnBoard = useMemo(() => new Map<string, { appointment: FhirAppointment; published: number }>(), [boardOwner]);
   const [countsAnsweredFor, setCountsAnsweredFor] = useState<string>();
   const boardNeedsNoVisitRead = useMemo(
     () => appointmentsNeedingEncounters(frontDeskBoardAppointments(appointments, deskClock), deskClock).length === 0,
@@ -1056,6 +1064,7 @@ export default function ReceptionistHomePage() {
     // The SCHEDULE list is folded in from the start - if it truncated, whole schedules were never
     // asked about, which is worse than a short list and is invisible from anything below.
     let incomplete = isSearchTruncated(schedulesBundle);
+    let cutoff = false;
     // A refused or failed read says nothing about the visits it would have returned.
     let unanswered = false;
 
@@ -1070,15 +1079,16 @@ export default function ReceptionistHomePage() {
     const started = startSearch();
     // A load started for this page and viewer touches neither the shared hold nor this page once either changed.
     const alive = lifetime();
-    const admitted = () => alive() && sameViewerSince(started);
+    const admitted = () => alive() && sameViewerSince(started) && isBoardCurrent(boardOwner);
 
     try {
-      type BoardRead = { appointments: FhirAppointment[]; truncated: boolean; unanswered?: boolean };
+      type BoardRead = { appointments: FhirAppointment[]; truncated: boolean; unanswered?: boolean; cutoff?: boolean };
       const readSlotWindow = async (schedule: Schedule, from: string, to: string): Promise<BoardRead> => {
         const bundle = await fetchSlots(schedule, from, to);
         return {
           appointments: filterAndUnpackBundle(bundle, "Appointment") as FhirAppointment[],
           truncated: isSearchTruncated(bundle),
+          cutoff: isCutoffBound(bundle),
         };
       };
       const readSchedule = async (schedule: Schedule): Promise<BoardRead> => {
@@ -1096,6 +1106,7 @@ export default function ReceptionistHomePage() {
           appointments: unanswered ? [...combined.appointments, ...appointments] : appointments,
           truncated: pieces.some((piece) => piece.status === "fulfilled" && piece.value.truncated),
           unanswered,
+          cutoff: (unanswered && combined.cutoff) || pieces.some(piece => piece.status === "fulfilled" && piece.value.cutoff),
         };
       };
       // Bounded groups share the queue's existing worker pool. A dense or unavailable
@@ -1130,6 +1141,7 @@ export default function ReceptionistHomePage() {
           return [{
             appointments: filterAndUnpackBundle(bundle, "Appointment") as FhirAppointment[],
             truncated: isSearchTruncated(bundle),
+            cutoff: isCutoffBound(bundle),
           }];
         },
         async () => [await fetchAllAppointmentsForOrgRange(start, end, true)],
@@ -1144,6 +1156,7 @@ export default function ReceptionistHomePage() {
           return [];
         }
         const read = result.value[index];
+        cutoff ||= read?.cutoff === true;
         if (!read || read.truncated || read.unanswered) incomplete = true;
         if (!read || read.unanswered) unanswered = true;
         return read?.appointments ?? [];
@@ -1193,13 +1206,24 @@ export default function ReceptionistHomePage() {
       if (!admitted()) return;
       // The booked note reads the newest copy of its visit before the board drops cancelled ones; a read that
       // merely lacks the visit settles nothing.
-      nextAppointments.forEach((appointment) => settleJustBooked(appointment));
+      const currentAppointments = cutoff
+        ? reconcileAppointmentRows(nextAppointments, () => true, true)
+        : newestById([
+          ...overlayHeld("Appointment", nextAppointments, () => true, Date.now(), false, started),
+          ...reconcileAppointmentRows(
+            Array.from(recoveredOnBoard.values())
+              .filter(({ published }) => published > started)
+              .map(({ appointment }) => appointment),
+            () => true,
+          ),
+        ]);
+      if (!cutoff) currentAppointments.forEach((appointment) => settleJustBooked(appointment));
 
       // Every read above is as searched, so the shared hold is laid over the board once: a copy it put there itself
       // can never pass for the search catching up. The filter below still decides what belongs on it. A board built
       // from several reads proves no absence.
       // A visit no slot or status read reached is kept only when the board shows its status.
-      const shownAppointments = overlayHeld("Appointment", nextAppointments, () => true, Date.now(), false, started)
+      const shownAppointments = currentAppointments
         .filter((appointment) => reachedIds.has(appointment.id) || isOnFrontDeskBoard(appointment.status));
 
       const dedupedAppointments = Array.from(
@@ -1246,14 +1270,14 @@ export default function ReceptionistHomePage() {
       );
 
       const answeredIds = new Set<string | undefined>([...nextAppointments, ...dedupedAppointments].map((appointment) => appointment.id));
-      setAppointments((current) => (unanswered ? keepUnanswered(current, dedupedAppointments, answeredIds) : dedupedAppointments));
+      setAppointments((current) => (unanswered && !cutoff ? keepUnanswered(current, dedupedAppointments, answeredIds) : dedupedAppointments));
       if (!unanswered) failedLoadRetries.current = 0;
       else if (failedLoadRetries.current < 2) {
         failedLoadRetries.current += 1;
         window.setTimeout(() => { if (alive()) void reloadOverviewRef.current(); }, 4000 * failedLoadRetries.current);
       }
       setAppointmentSchedulesById(nextAppointmentSchedulesById);
-      setSavedBlocks((current) => confirmedPins(current, (id) => ({ scheduleId: nextAppointmentSchedulesById[id]?.id, appointment: filedAppointmentsById[id] })));
+      if (!cutoff) setSavedBlocks((current) => confirmedPins(current, (id) => ({ scheduleId: nextAppointmentSchedulesById[id]?.id, appointment: filedAppointmentsById[id] })));
       setBoardIncomplete(incomplete);
     } catch (error) {
       if (!admitted()) return;
@@ -1271,7 +1295,10 @@ export default function ReceptionistHomePage() {
         setAppointmentsAnswered(true);
       }
     }
-  }, [fetchSlots, fetchBoardSlots, fetchAppointmentsByStatus, fetchAllAppointmentsForOrgRange, filterAndUnpackBundle, schedulesList, schedulesBundle, lifetime, settleJustBooked]);
+  }, [
+    boardOwner, fetchSlots, fetchBoardSlots, fetchAppointmentsByStatus, fetchAllAppointmentsForOrgRange,
+    filterAndUnpackBundle, isBoardCurrent, lifetime, recoveredOnBoard, schedulesList, schedulesBundle, settleJustBooked,
+  ]);
 
   reloadOverviewRef.current = loadOverviewAppointments;
 
@@ -1279,14 +1306,65 @@ export default function ReceptionistHomePage() {
     loadOverviewAppointments();
   }, [loadOverviewAppointments]);
 
+  const lastDeskRecovery = useRef(recoveryCount);
+  const catchUpOnReturn = useRef<(() => Promise<void>) | null>(null);
+  const hasSchedules = schedulesList.length > 0;
   useEffect(() => {
-    const handleAppointmentEvent = (cloudEvent: unknown) => {
+    if (!hasSchedules) return;
+    let active = true;
+    let reading = false;
+
+    const catchUp = async () => {
+      if (reading || document.visibilityState === "hidden") return;
+      reading = true;
+      const started = startSearch();
+      const { start, end } = getLocalDayRange();
+      try {
+        const answer = await fetchAllAppointmentsForOrgRange(start.toISOString(), end.toISOString(), true);
+        if (!active || !sameViewerSince(started) || !isBoardCurrent(boardOwner) || answer.cutoff) return;
+        const now = Date.now();
+        const belongs = (appointment: FhirAppointment) => Boolean(appointment.id) && isToday(appointment.start, now);
+        const recovered = reconcileAppointmentRows(newestById(answer.appointments.filter(belongs)), belongs);
+        if (recovered.length === 0) return;
+        // A full load that started before this answer must account for what this board learned while it waited.
+        const published = startRead();
+        for (const appointment of recovered) {
+          if (appointment.id) recoveredOnBoard.set(appointment.id, { appointment, published });
+        }
+
+        // A catch-up search can lag behind the socket. Merge by Appointment id and keep rows it omitted.
+        setAppointments((current) => {
+          const next = newestById([...current, ...recovered]);
+          return next.length === current.length && next.every((appointment, index) => appointment === current[index])
+            ? current : next;
+        });
+      } catch {
+        // Keep the board visible. The next reconnect or return can try again.
+      } finally {
+        reading = false;
+      }
+    };
+
+    catchUpOnReturn.current = catchUp;
+    if (lastDeskRecovery.current !== recoveryCount) {
+      lastDeskRecovery.current = recoveryCount;
+      void catchUp();
+    }
+    return () => {
+      active = false;
+      catchUpOnReturn.current = null;
+    };
+  }, [boardOwner, fetchAllAppointmentsForOrgRange, hasSchedules, isBoardCurrent, recoveredOnBoard, recoveryCount]);
+  useRereadOnReturn(() => void catchUpOnReturn.current?.(), hasSchedules);
+
+  useEffect(() => {
+    const handleAppointmentEvent = (cloudEvent: { type?: string; data?: unknown }) => {
       // Update straight from the broadcast payload (immediately consistent) instead of re-fetching via an
       // eventually-consistent HealthLake search - the search races the write, so a fresh self-booking used to
       // appear only after a manual refresh. The pendingAppointments memo then surfaces a pending
       // self-booking automatically, no separate pending refetch needed.
-      const appointment = extractAppointmentFromBroadcast(cloudEvent);
-      if (!appointment?.id) {
+      const event = readDayEvent(cloudEvent);
+      if (event?.kind !== "appointment") {
         // Malformed/absent payload (shouldn't happen - the server always includes it): fall back to the
         // refetch so we never silently drop the event.
         void loadOverviewAppointments();
@@ -1294,15 +1372,8 @@ export default function ReceptionistHomePage() {
         return;
       }
 
-      const isDelete =
-        (cloudEvent as { type?: string })?.type ===
-        "com.akashichealthrecords.fhir.appointment.deleted";
-      // The next search lags the broadcast, so the shared hold keeps it: a delete stays hidden, a change stays shown.
-      if (isDelete) {
-        holdDelete({ resourceType: "Appointment", id: appointment.id });
-      } else {
-        holdWrite(appointment);
-      }
+      const { resource: appointment, removed: isDelete } = event;
+      if (!acceptAppointmentBroadcast(appointment, isDelete)) return;
       setAppointments((currentAppointments) =>
         mergeBroadcastAppointment(currentAppointments, appointment, isDelete),
       );
@@ -1322,6 +1393,7 @@ export default function ReceptionistHomePage() {
       unsubscribe("com.akashichealthrecords.fhir.appointment.deleted", handleAppointmentEvent);
     };
   }, [
+    acceptAppointmentBroadcast,
     loadOverviewAppointments,
     refreshSelectedPatientAppointments,
     settleJustBooked,
@@ -1485,11 +1557,13 @@ export default function ReceptionistHomePage() {
   // One visit's copy, published to the selection and the board without replacing a newer one either already holds
   // (a broadcast can install a later version before an older save or reload answers).
   const publishAppointment = useCallback((incoming: FhirAppointment) => {
-    setSelectedAppointment((selected) => (selected && selected.id === incoming.id ? latestKnown(selected, incoming) : selected));
+    const [latest] = reconcileAppointmentRows([incoming], () => true);
+    if (!latest) return;
+    setSelectedAppointment((selected) => (selected && selected.id === latest.id ? latestKnown(selected, latest) : selected));
     setAppointments((currentAppointments) => currentAppointments.map((appointment) => (
-      appointment.id === incoming.id ? latestKnown(appointment, incoming) : appointment
+      appointment.id === latest.id ? latestKnown(appointment, latest) : appointment
     )));
-    settleJustBooked(incoming);
+    settleJustBooked(latest);
   }, [settleJustBooked]);
 
   const handleAppointmentUpdated = (updatedAppointment: FhirAppointment, savedOn?: Schedule) => {
@@ -2111,7 +2185,7 @@ export default function ReceptionistHomePage() {
                     already says which; announcing "Edit Appointment" over a dialog headed
                     "Place Appointment" corrects the sighted reader and nobody else. */}
                 <DialogTitle className="sr-only">
-                    {isAppointmentPlacement(selectedAppointment) ? 'Place Appointment' : 'Edit Appointment'}
+                    {isAppointmentPlacement(selectedAppointment) ? 'Place appointment' : 'Edit appointment'}
                 </DialogTitle>
             <DialogDescription className="sr-only">
               Change the patient, clinician, visit type, date, time, status or tasks.
@@ -2193,28 +2267,23 @@ export default function ReceptionistHomePage() {
         }}
       >
         <DialogContent className="ahr-desk-booking-dialog">
-          <DialogTitle className="sr-only">Book Appointment</DialogTitle>
+          <DialogTitle className="sr-only">Book appointment</DialogTitle>
           <DeskBookingDescription />
           <ReceptionistBookAppointment
             key={followUpPatient?.id ?? "new"}
             initialPatient={followUpPatient}
-            onAppointmentCreated={(createdAppointment, practiceZone) => {
-              setJustBooked(createdAppointment);
+            onAppointmentCreated={(createdAppointment, practiceZone, savedOn) => {
+              const [current] = reconcileAppointmentRows([createdAppointment], () => true);
+              if (!current?.id) return;
+              setJustBooked(current);
               setJustBookedZone(practiceZone);
-              if (createdAppointment.id) {
-                // The shared hold carries it across the refresh below, which searches before the index has it.
-                setAppointments((currentAppointments) => [
-                  createdAppointment,
-                  ...currentAppointments.filter(
-                    (appointment) => appointment.id !== createdAppointment.id,
-                  ),
-                ]);
-              }
+              setAppointments((previous) => mergeBroadcastAppointment(previous, current, false));
+              if (savedOn) setSavedBlocks((previous) => pinSavedBlock(previous, createdAppointment, savedOn));
             }}
             onBooked={() => {
               setShowBookingModal(false);
               setFollowUpPatient(undefined);
-              void loadOverviewAppointments();
+              // The saved appointment is already on the board. A new day search can still miss it.
               void refreshAppointmentSupport();
             }}
           />

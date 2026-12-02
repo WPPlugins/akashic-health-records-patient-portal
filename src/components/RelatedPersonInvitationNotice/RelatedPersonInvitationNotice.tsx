@@ -56,7 +56,7 @@ const ownedTransport = (alive: () => boolean): SaveTransport => {
     };
 };
 
-const RelatedPersonInvitationNotice: React.FC = () => {
+const RelatedPersonInvitationNotice: React.FC<{ linkedInvitationId?: string }> = ({ linkedInvitationId }) => {
     const { fetchMyPendingInvitations, readInvitationStatus, acceptCaregiverInvite, declineCaregiverInvite } =
         useRelatedPersonServiceContext();
     const { actingAs } = useActAs();
@@ -100,6 +100,7 @@ const RelatedPersonInvitationNotice: React.FC = () => {
     const [error, setError] = useState<string | null>(null);
     const [outcome, setOutcome] = useState<string | null>(null);
     const [loadFailed, setLoadFailed] = useState(false);
+    const [linkedMessage, setLinkedMessage] = useState<string>();
     const [reloadToken, setReloadToken] = useState(0);
     // A demo visit offers no invitations: the server refuses the list, so it is not asked.
     const inDemoVisit = useContext(DemoVisitRoleContext) !== undefined;
@@ -116,18 +117,46 @@ const RelatedPersonInvitationNotice: React.FC = () => {
         const alive = () => !cancelled && opening();
         (async () => {
             try {
-                const result = await fetchMyPendingInvitations(ownedTransport(alive));
+                const transport = ownedTransport(alive);
+                let result: PendingInvitation[];
+                if (linkedInvitationId) {
+                    setLinkedMessage(undefined);
+                    const selected = await readInvitationStatus(linkedInvitationId, transport, 'details');
+                    if (!alive()) return;
+                    if (selected.relatedPersonId !== linkedInvitationId) throw new Error('A different invitation was returned');
+                    if (selected.invitation?.id === linkedInvitationId) {
+                        result = [selected.invitation];
+                    } else if (selected.state === 'pending') {
+                        // A server deployed before the details response can still supply the invitee's own list.
+                        result = (await fetchMyPendingInvitations(transport)).filter(item => item.id === linkedInvitationId);
+                        if (!result.length) throw new Error('The pending invitation could not be opened');
+                    } else {
+                        result = [];
+                        setLinkedMessage(selected.state === 'accepted' ? 'You already accepted this invitation.'
+                            : selected.state === 'ended' ? ENDED_TEXT
+                            : selected.state === 'closed' ? 'This invitation is closed.' : UNCHECKED_TEXT);
+                    }
+                } else {
+                    result = await fetchMyPendingInvitations(transport);
+                }
                 if (!alive()) return;
                 setInvitations(result);
                 setLoadFailed(false);
             } catch (err) {
-                console.error('Failed to load pending invitations:', err);
-                if (alive()) setLoadFailed(true);
+                if (!alive()) return;
+                if (linkedInvitationId && err instanceof HttpError && err.status === 404) {
+                    setInvitations([]);
+                    setLinkedMessage('This invitation is unavailable for this account.');
+                    setLoadFailed(false);
+                } else {
+                    console.error('Failed to load pending invitations:', err);
+                    setLoadFailed(true);
+                }
             }
         })();
 
         return () => { cancelled = true; };
-    }, [fetchMyPendingInvitations, actingAs, mandatoryGateIsClear, inDemoVisit, reloadToken, owner]);
+    }, [fetchMyPendingInvitations, readInvitationStatus, linkedInvitationId, actingAs, mandatoryGateIsClear, inDemoVisit, reloadToken, owner]);
 
     const settle = (id: string, acceptability: PendingInvitation['acceptability']) =>
         setInvitations((current) => current.map((item) => (item.id === id ? { ...item, acceptability } : item)));
@@ -140,13 +169,13 @@ const RelatedPersonInvitationNotice: React.FC = () => {
         const mine = { id: invitation.id, alive };
         setBusy(mine);
         setError(null);
-        const inviter = formatFhirHumanName(invitation.invitedBy?.name, { emptyText: 'That person' });
+        const subjectName = formatFhirHumanName(invitation.invitedBy?.name, { emptyText: 'That person' });
         const gone = () => setInvitations((current) => current.filter((item) => item.id !== invitation.id));
         const accepted = () => {
             // Only this account waits for the link, by this invitation's own id, asking the server once if it never shows.
             if (account) {
                 void announceAcceptedLink(
-                    { relatedPersonId: invitation.id, subjectName: inviter },
+                    { relatedPersonId: invitation.id, subjectName },
                     { accountId: account, read: (signal, admit) => readMyProxies(get, signal, account, admit) },
                     async (signal) => (await readInvitationStatus(invitation.id, { ...ownedTransport(alive), signal })).state,
                     alive,
@@ -154,7 +183,7 @@ const RelatedPersonInvitationNotice: React.FC = () => {
             }
             gone();
             // Acceptance, not access: what the person can now do is shown by their list once it holds the link.
-            setOutcome(`You accepted ${inviter}'s invitation.`);
+            setOutcome('Your acceptance was saved.');
         };
         // What the server holds for this invitation, when the answer was lost, malformed or not a plain success.
         const fromStatus = async (failure?: unknown) => {
@@ -169,7 +198,7 @@ const RelatedPersonInvitationNotice: React.FC = () => {
             if (status?.relatedPersonId !== invitation.id) setError(NOT_CONFIRMED_TEXT);
             else if (status.state === 'accepted') accepted();
             else if (status.state === 'ended') settle(invitation.id, 'ended');
-            else if (status.state === 'closed') { gone(); setOutcome(`${inviter}'s invitation is no longer open.`); }
+            else if (status.state === 'closed') { gone(); setOutcome('This invitation is no longer open.'); }
             else if (status.state === 'unavailable') settle(invitation.id, 'unavailable');
             else setError(failure !== undefined ? relayServerFailure(failure, NOT_CONFIRMED_TEXT) : NOT_CONFIRMED_TEXT);
         };
@@ -184,12 +213,16 @@ const RelatedPersonInvitationNotice: React.FC = () => {
             }
             // A REAL DECLINE, against a real route. The Family page's "Not now" only hid the row, so
             // it returned on reload and the inviter still could not tell a refusal from silence.
-            await declineCaregiverInvite(invitation.id, ownedTransport(alive));
+            const answered = await declineCaregiverInvite(invitation.id, ownedTransport(alive));
             if (!alive()) return;
+            if (answered?.declined !== true) {
+                setError(NOT_CONFIRMED_TEXT);
+                return;
+            }
             // REMOVED LOCALLY rather than re-fetched, so it disappears on every screen the moment it is answered.
             gone();
             // Says the answer is FINAL rather than implying it can be undone here.
-            setOutcome(`${inviter} has been told you declined. Nothing was added to your account.`);
+            setOutcome('Your decline was saved.');
         } catch (err) {
             if (!alive()) return;
             if (decision === 'accept' && isEndedRefusal(err)) settle(invitation.id, 'ended');
@@ -212,7 +245,15 @@ const RelatedPersonInvitationNotice: React.FC = () => {
      * to your record. A person who was invited and never shown it simply does not respond, and nothing
      * anywhere reports that they were never told.
      */
-    if (invitations.length === 0 && !outcome) {
+    const shown = linkedInvitationId ? invitations.filter(invitation => invitation.id === linkedInvitationId) : invitations;
+    if (shown.length === 0 && !outcome) {
+        if (linkedInvitationId) {
+            return <div role="status" className="mb-4 rounded border border-amber-300 bg-amber-50 p-4">
+                <h2 className="font-semibold">Caregiver invitation</h2>
+                <p>{loadFailed ? 'We couldn’t open this invitation. Try again.' : linkedMessage ?? 'Opening your invitation…'}</p>
+                {loadFailed && <button type="button" className="btn mt-3" onClick={() => setReloadToken(n => n + 1)}>Try again</button>}
+            </div>;
+        }
         if (!loadFailed) return null;
 
         return (
@@ -233,14 +274,17 @@ const RelatedPersonInvitationNotice: React.FC = () => {
 
     return (
         <div role="status" className="mb-4 rounded border border-amber-300 bg-amber-50 p-4">
-            {invitations.map((invitation) => (
+            {linkedInvitationId && <h2 className="mb-2 font-semibold">Caregiver invitation</h2>}
+            {shown.map((invitation) => (
                 <div key={invitation.id} className="mb-3 last:mb-0" data-testid={`invitation-${invitation.id}`}>
                     <p className="flex items-center gap-2 font-semibold text-ink-strong">
                         <HandHeart className="size-4 shrink-0" aria-hidden="true" />
                         {/* The sentence lives in ONE place and names what the person may DO, never what
                             they ARE - see invitationSentence.ts for why no noun is used at all. */}
                         {invitationSentence(
-                            formatFhirHumanName(invitation.invitedBy?.name, { emptyText: 'Someone' }),
+                            formatFhirHumanName(invitation.invitedBy?.name, {
+                                emptyText: invitation.origin?.kind === 'co-guardian' ? 'the child' : 'Someone',
+                            }),
                             invitation.grantScope,
                             invitation.origin,
                         )}

@@ -9,6 +9,11 @@ import { useFhirSchedules } from '../../../../../hooks/useFhirSchedules';
 import { useStaffBookabilityContext } from '../../../../../hooks/useStaffBookabilityContext';
 import { useStaffPermissionServiceContext } from '../../../../../services/StaffPermissionService';
 import { formatFhirHumanName } from '../../../../../utils/fhirHumanName';
+import { formatFhirPeriod } from '../../../../../utils/fhirPeriod';
+import { getScheduleAvailability } from '../../../../../services/ScheduleService';
+import { scheduleSiteFor } from '../../../../../utils/booking/physicalSite';
+import { fhirCalendarDate, resolveBookingTimeZone, siteClockLabelFor } from '../../../../../utils/practiceTimezone';
+import { formatScheduleHours } from '../../../../../utils/scheduleHours';
 import { resolveAppointmentDurationMinutes } from '../../../../../config/appointmentDuration';
 import { getOrganizationPolicyFlags } from '../../../../../config/bookingPolicy';
 import { getScheduleSlotIncrement } from '../../../../../config/scheduleSlotIncrement';
@@ -29,6 +34,13 @@ import { scheduleLinkFor } from '../../../SchedulesPage/scheduleDrill';
 // This is a REPORT, not an editor - every fix links back to the tab that owns that setting.
 //
 // MIRROR, NEVER A GATE - read-only throughout.
+
+const scheduleCalendarDate = (value: string | undefined, zone: string | null): string | undefined => {
+    if (!value || !Number.isFinite(Date.parse(value))) return undefined;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    if (zone && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return fhirCalendarDate(value, zone);
+    return undefined;
+};
 
 const StaffPatientBookingPage = () => {
     const { practitionerState } = usePractitionerServiceContext();
@@ -82,6 +94,32 @@ const StaffPatientBookingPage = () => {
                     ] as [string, string]),
             ),
             orgCatalogSize: healthcareServicesList.length,
+            closedScheduleDetails: (schedule: Schedule) => {
+                const roleId = bookabilityCtx.accessors.roleId(schedule);
+                const role = practitionerState?.roles.find((candidate) => candidate.id === roleId);
+                const { availableTime } = getScheduleAvailability(schedule);
+                const zone = resolveBookingTimeZone({
+                    site: scheduleSiteFor(schedule, role, locationsList),
+                    organization: currentOrganization ?? undefined,
+                });
+                const { start, end } = schedule.planningHorizon ?? {};
+                const firstDate = scheduleCalendarDate(start, zone);
+                const lastDate = scheduleCalendarDate(end, zone);
+                const period = { start: firstDate, end: lastDate };
+                const startUnknown = Boolean(start && !firstDate);
+                const endUnknown = Boolean(end && !lastDate);
+                const periodLabel = startUnknown && endUnknown ? 'Schedule dates unavailable'
+                    : startUnknown || endUnknown ? [
+                        startUnknown ? 'Start date unavailable' : formatFhirPeriod({ start: firstDate }),
+                        endUnknown ? 'End date unavailable' : formatFhirPeriod({ end: lastDate }),
+                    ].filter(Boolean).join(' · ')
+                    : formatFhirPeriod(period, ' – ');
+                const clock = siteClockLabelFor(zone, period);
+                // An open-ended block can include every weekday. Timestamp bounds need a schedule clock.
+                const range = firstDate && lastDate ? { start: firstDate, end: lastDate } : undefined;
+                const hours = formatScheduleHours(availableTime.length ? availableTime : role?.availableTime, clock, range);
+                return { periodLabel, hours: start && end && !range ? `Weekly hours · ${hours}` : hours };
+            },
             hasOnlineStart: (schedule: Schedule, serviceId: string | undefined) => {
                 const service = healthcareServicesList.find((candidate) => candidate.id && candidate.id === serviceId);
                 if (!service) return false;
@@ -99,7 +137,7 @@ const StaffPatientBookingPage = () => {
                 });
             },
         }),
-        [schedulesList, bookabilityCtx, practitionerId, practitionerState, locationsList, healthcareServicesList, policy],
+        [schedulesList, bookabilityCtx, practitionerId, practitionerState, locationsList, healthcareServicesList, currentOrganization, policy],
     );
 
     const scope = useMemo(

@@ -172,6 +172,7 @@ const FhirHumanName = ({ names, required = false, submitting = false }: FhirHuma
                                                     control={control}
                                                     render={({ field }) => (
                                                         <FormTokenField label="Prefix"
+                                                                        tokenizeOnBlur
                                                                         __experimentalShowHowTo={false}
                                                                         __experimentalAutoSelectFirstMatch
                                                                         __experimentalExpandOnFocus
@@ -187,6 +188,7 @@ const FhirHumanName = ({ names, required = false, submitting = false }: FhirHuma
                                                     control={control}
                                                     render={({ field }) => (
                                                         <FormTokenField label="Suffix"
+                                                                        tokenizeOnBlur
                                                                         __experimentalShowHowTo={false}
                                                                         __experimentalAutoSelectFirstMatch
                                                                         __experimentalExpandOnFocus

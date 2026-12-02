@@ -1,4 +1,5 @@
-﻿import { olderThan } from "../utils/versionOrder";
+import { olderThan } from "../utils/versionOrder";
+import { withinDeadline } from "../utils/withinDeadline";
 import {
   useState,
   Fragment,
@@ -28,6 +29,7 @@ import {
   ChallengeNameType,
   RespondToAuthChallengeCommandOutput,
   GetTokensFromRefreshTokenCommand,
+  GlobalSignOutCommand,
 } from "@aws-sdk/client-cognito-identity-provider";
 import { AuthenticationResultType } from "@aws-sdk/client-cognito-identity-provider/dist-types/models/models_0";
 import { environment } from "../environments/environment.ts";
@@ -108,6 +110,8 @@ import { claimPaymentReturn, finishPaymentReturn, paymentReturnSubject } from '.
  * signed out of. It is NOT a network timeout: the response is never awaited, only the send.
  */
 const BEACON_ISSUE_TIMEOUT_MS = 250;
+const GLOBAL_SIGN_OUT_TIMEOUT_MS = 5_000;
+const GLOBAL_SIGN_OUT_SCOPE = "aws.cognito.signin.user.admin";
 // A Check again after a join is one bounded probe of the gateways, start to finish.
 const RECHECK_MS = 5000;
 
@@ -1260,6 +1264,38 @@ export const useAuthService = () => {
     return newAccessToken;
   }, [refreshAccessToken]);
 
+  const logoutEverywhere = useCallback(async (runLocalSignOut: (finish: () => void) => void): Promise<boolean> => {
+    const view = credentials().current();
+    if (demoTabAtLoad || view.state !== "signed-in") return false;
+    const ending = view.session;
+    const request = new AbortController();
+    const deadline = Date.now() + GLOBAL_SIGN_OUT_TIMEOUT_MS;
+    const canContinue = () => !request.signal.aborted && Date.now() < deadline;
+    try {
+      const signOut = async () => {
+        const token = await getValidToken();
+        if (!canContinue() || !accessTokenHasScope(token, GLOBAL_SIGN_OUT_SCOPE)
+            || !(await credentials().stillCommitted(ending.epoch)) || !canContinue()) return false;
+        await cognitoClient.send(new GlobalSignOutCommand({ AccessToken: token }), { abortSignal: request.signal });
+        if (await credentials().stillCommitted(ending.epoch) && canContinue()) {
+          runLocalSignOut(() => {
+            if (committedEpoch() !== ending.epoch) return;
+            setInvitedBack(undefined);
+            signOutHere(ending, () => credentials().retire(ending.epoch).catch((error: unknown) => {
+              if (error instanceof SignOutUnconfirmed) recordSessionEnd("signout-unconfirmed");
+            }), () => Boolean(committedEpoch() && committedEpoch() !== ending.epoch));
+          });
+        }
+        return canContinue();
+      };
+      return await withinDeadline(signOut(), GLOBAL_SIGN_OUT_TIMEOUT_MS, "Sign-out everywhere");
+    } catch {
+      return false;
+    } finally {
+      request.abort();
+    }
+  }, [getValidToken, signOutHere]);
+
   const readCognitoUserInfo = useCallback(async (token: string, signal?: AbortSignal): Promise<ICognitoUser> => {
     //  CARD 477 — NO DPoP PROOF HERE, DELIBERATELY, and this note exists so nobody "completes the
     // sweep" by adding one. This is COGNITO'S OWN `/oauth2/userInfo`, not our gateway: our authorizer
@@ -2311,6 +2347,8 @@ export const useAuthService = () => {
     admitSignIn,
     login,
     logout,
+    logoutEverywhere,
+    canSignOutEverywhere: !demoTabAtLoad && accessTokenHasScope(accessToken, GLOBAL_SIGN_OUT_SCOPE),
     signUp,
     confirmSignUp,
     resendConfirmationCode,

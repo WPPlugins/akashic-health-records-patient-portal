@@ -1,5 +1,6 @@
 import React from 'react';
 import { CheckCircle2 } from 'lucide-react';
+import { SAVE_VISIT_NOTE_FIRST } from '../../../components/video/encounterFinish';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
 
 interface Props {
@@ -9,11 +10,12 @@ interface Props {
   onConfirm: () => void;
   patientName?: string;
   liveCall?: boolean;
+  hasSavedNote?: boolean;
 }
 
 // The confirmation between a misclick and ending a live visit for everyone in it, shared by the
 // encounter workspace and the queue so both ask the same question in the same words.
-export const LiveFinishConfirmDialog: React.FC<Props> = ({ open, onOpenChange, finishing, onConfirm, patientName, liveCall = true }) => (
+export const LiveFinishConfirmDialog: React.FC<Props> = ({ open, onOpenChange, finishing, onConfirm, patientName, liveCall = true, hasSavedNote = false }) => (
   <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent aria-describedby={undefined}>
       <DialogHeader>
@@ -21,6 +23,7 @@ export const LiveFinishConfirmDialog: React.FC<Props> = ({ open, onOpenChange, f
       </DialogHeader>
 
       {liveCall ? <div className="space-y-3 text-sm">
+        {!hasSavedNote && <p>{SAVE_VISIT_NOTE_FIRST}</p>}
         {/* Names what happens to the OTHER people, because that is the part a misclick costs and the
             part the person clicking cannot see. */}
         <p>The call is still running. Finishing ends it for everyone — the patient and anyone else in
@@ -36,7 +39,7 @@ export const LiveFinishConfirmDialog: React.FC<Props> = ({ open, onOpenChange, f
         <button
           type="button"
           className={`btn btn-blue${finishing ? ' btn-busy' : ''}`}
-          disabled={finishing}
+          disabled={finishing || (liveCall && !hasSavedNote)}
           onClick={onConfirm}
         >
           <CheckCircle2 className="w-4 h-4" />{liveCall ? 'End and finish' : 'Finish visit'}

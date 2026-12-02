@@ -1,4 +1,5 @@
 import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
+import { useInFlightPatientSearch } from '../hooks/useInFlightPatientSearch';
 import { isHeld, overlayHeldBundle, refersToPatient, writtenSince } from '../utils/writeThroughHold';
 import type { SaveTransport } from '../utils/saveOperation';
 import { asRecordChanged, ifMatch, isRecordChanged, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
@@ -7,6 +8,7 @@ import { useState, useCallback, createContext, useContext, ReactNode, useEffect,
 import {
     Appointment,
     Bundle,
+    ClinicalImpression,
     Encounter,
     EncounterClassHistory,
     EncounterHospitalization,
@@ -36,6 +38,32 @@ import { useCacheOwner } from '../utils/cacheOwner';
 import { decodeVisitStartProof, isVisitStartOperationId, isVisitStartRuntimeScope, VisitStartScopeUnconfirmedError, type VisitStartProof } from '../utils/visitStartOperation';
 
 const API_URL = environment.fhirBaseApi;
+
+export interface FinishSavedVisitAnswer {
+    note: ClinicalImpression;
+    encounter?: Encounter;
+    settlementPending: boolean;
+}
+
+const readFinishedVisit = (value: unknown, patientId: string, encounterId: string, original: ClinicalImpression): Omit<FinishSavedVisitAnswer, 'settlementPending'> => {
+    const data = value as { note?: ClinicalImpression; encounter?: Encounter; visitFailure?: number } | undefined;
+    const proof = data?.note;
+    const encounter = data?.encounter;
+    const subject = `Patient/${patientId}`;
+    if (proof?.resourceType !== 'ClinicalImpression' || proof.id !== original.id || proof.status !== 'completed'
+        || typeof proof.meta?.versionId !== 'string' || !proof.meta.versionId || proof.subject?.reference !== subject
+        || proof.encounter?.reference !== `Encounter/${encounterId}`) {
+        throw new UnreadableWriteAnswerError();
+    }
+    // Completion changed the version and status of the note already read by this editor.
+    const note: ClinicalImpression = { ...original, status: proof.status,
+        meta: { ...original.meta, versionId: proof.meta.versionId, lastUpdated: proof.meta.lastUpdated } };
+    if (encounter?.resourceType === 'Encounter' && encounter.id === encounterId && encounter.status === 'finished'
+        && encounter.meta?.versionId && encounter.subject?.reference === subject && data?.visitFailure === undefined) return { note, encounter };
+    if (encounter === undefined && typeof data?.visitFailure === 'number'
+        && Number.isInteger(data.visitFailure) && data.visitFailure >= 400) return { note };
+    throw new UnreadableWriteAnswerError();
+};
 // SNOMED 308335008, the type every visit is created with; US Core requires one and no path knows a better one yet.
 const DEFAULT_ENCOUNTER_TYPE_CODE = '308335008';
 
@@ -117,7 +145,7 @@ export const useEncounterService = () => {
      * no human asked for it. Default is `user`, so a caller that says nothing is recorded the way every
      * read is recorded today: a missed call site is the behaviour we already have, not a new hole.
      */
-    const fetchEncounters = useCallback(async ({ patient, appointment, initiator = 'user', organizationId, transport }: { patient?: Patient | undefined, appointment?: Appointment | undefined, initiator?: ReadInitiator, organizationId?: string, transport?: SaveTransport }, options?: ReadOptions): Promise<Bundle<Encounter>> => {
+    const readEncounters = useCallback(async ({ patient, appointment, initiator = 'user', organizationId, transport }: { patient?: Patient | undefined, appointment?: Appointment | undefined, initiator?: ReadInitiator, organizationId?: string, transport?: SaveTransport }, options?: ReadOptions): Promise<Bundle<Encounter>> => {
         const bundle = await fetchAllPagesAsBundle<Encounter>((pageParam) => {
             const params = new URLSearchParams();
             params.append('_count', searchPageSize('100'));
@@ -152,6 +180,14 @@ export const useEncounterService = () => {
             : Boolean(appointment && resource.appointment?.some((ref) => ref.reference === `Appointment/${appointment.id}`))) as Bundle<Encounter>;
     }, [get]);
 
+    const readPatientEncounters = useCallback((patient: Patient) => readEncounters({ patient }), [readEncounters]);
+    const searchPatientEncounters = useInFlightPatientSearch('Encounter', readPatientEncounters);
+    const fetchEncounters = useCallback((query: Parameters<typeof readEncounters>[0], options?: ReadOptions) => {
+        const { patient, appointment, initiator, organizationId, transport } = query;
+        if (patient && !appointment && !initiator && !organizationId && !transport && !options) return searchPatientEncounters(patient);
+        return readEncounters(query, options);
+    }, [readEncounters, searchPatientEncounters]);
+
     /**
  * - WHICH OF MY VISITS ARE STILL OPEN, which is the one question this service could not ask.
  *
@@ -183,7 +219,9 @@ export const useEncounterService = () => {
     }, [get]);
 
     /** The visit records linked to some of one patient's bookings, in one search: the server needs the patient named. */
-    const fetchVisitsForBookings = useCallback(async (patientId: string, appointmentIds: readonly string[]): Promise<Bundle<Encounter>> => {
+    const fetchVisitsForBookings = useCallback(async (
+        patientId: string, appointmentIds: readonly string[], initiator: ReadInitiator = 'background',
+    ): Promise<Bundle<Encounter>> => {
         return fetchAllPagesAsBundle<Encounter>((pageParam) => {
             const params = new URLSearchParams();
             params.append('_count', searchPageSize('100'));
@@ -192,7 +230,7 @@ export const useEncounterService = () => {
 
             if (pageParam) params.set('page', pageParam);
 
-            return get<Bundle<Encounter>>(`${API_URL}/Encounter?${params.toString()}`, initiatorHeaders('background'));
+            return get<Bundle<Encounter>>(`${API_URL}/Encounter?${params.toString()}`, initiatorHeaders(initiator));
         });
     }, [get]);
 
@@ -216,7 +254,7 @@ export const useEncounterService = () => {
         let entries: Encounter[];
 
         do {
-            bundle = await fetchEncounters({ patient });
+            bundle = await (forceReload || shouldReload || lastUpserted ? readPatientEncounters(patient) : searchPatientEncounters(patient));
             entries = unpackBundle(bundle);
             found = lastUpserted ? entries.some(e => e.id === lastUpserted) || isHeld('Encounter', lastUpserted) : true;
 
@@ -238,7 +276,7 @@ export const useEncounterService = () => {
         cacheOwner.claim(patient?.id, operation);
 
         return bundle;
-    }, [fetchEncounters, unpackBundle, lastUpserted, shouldReload]);
+    }, [readPatientEncounters, searchPatientEncounters, unpackBundle, lastUpserted, shouldReload]);
 
     const fetchEncounter = useCallback(async (id: string, fresh = false, transport?: SaveTransport): Promise<Encounter> => {
         const cachedEncounter = !fresh && cacheOwner.isCurrent(cacheOwner.claimed) ? encountersList.find(encounter => encounter.id === id) : undefined;
@@ -375,6 +413,19 @@ export const useEncounterService = () => {
         if (written.header(APPOINTMENT_SETTLEMENT_HEADER) === 'pending') settlementPending();
         return written.data;
     }, [put, writeWithHeaders]);
+
+    const finishSavedVisit = useCallback(async (patientId: string, encounterId: string, original: ClinicalImpression, version: string,
+        transport?: SaveTransport): Promise<FinishSavedVisitAnswer> => {
+        if (!original.id) throw new UnreadableWriteAnswerError();
+        const answer = await writeWithHeaders<unknown>('PUT', `${API_URL}/Encounter/${encounterId}`, {
+            finishSavedNote: { id: original.id, version },
+        }, transport, (value) => {
+            const result = readFinishedVisit(value, patientId, encounterId, original);
+            return result.encounter ? [result.note, result.encounter] : [result.note];
+        }).catch((error: unknown) => { throw asRecordChanged(error); });
+        transport?.admit('answer');
+        return { ...readFinishedVisit(answer.data, patientId, encounterId, original), settlementPending: answer.header(APPOINTMENT_SETTLEMENT_HEADER) === 'pending' };
+    }, [writeWithHeaders]);
 
     /**
      * One decision about a visit, made on the visit as stored now (see EncounterChange): read, the one change
@@ -741,6 +792,7 @@ export const useEncounterService = () => {
         prepareVisit,
         updateEncounter,
         changeEncounter,
+        finishSavedVisit,
         deleteEncounter,
         archiveEncounter,
 
@@ -752,6 +804,7 @@ export const useEncounterService = () => {
 
 export const APPOINTMENT_SETTLEMENT_HEADER = 'X-Appointment-Settlement';
 export const SETTLEMENT_PENDING_MESSAGE = 'Visit finished; appointment update pending.';
+export const FINISH_VISIT_AFTER_NOTE_MESSAGE = 'Your note was completed. Check whether the visit finished before trying again.';
 
 /** The visit start a write is, kept by the caller and resent unchanged on a retry. */
 export const OPERATION_ID_HEADER = 'X-Operation-Id';

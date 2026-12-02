@@ -47,14 +47,13 @@ const networkLabels: Record<string, string> = {
     Y: 'In network', N: 'Out of network', U: 'Network unknown', W: 'In and out of network',
 };
 
-function benefitDescription(value: string | undefined, field: string) {
+function benefitDescription(value: string | undefined, labels?: Record<string, string>) {
     const code = typeof value === 'string' ? value.trim() : '';
     if (!code) return undefined;
-    if (!/^[A-Z0-9]+(?:_[A-Z0-9]+)*$/.test(code)) return code;
-    const networkLabel = field === 'Network' && Object.prototype.hasOwnProperty.call(networkLabels, code) ? networkLabels[code] : undefined;
-    const wordCode = code.includes('_') || /^[A-Z]{4,}$/.test(code);
-    const words = wordCode ? code[0] + code.slice(1).toLowerCase().replace(/_/g, ' ') : undefined;
-    return `${networkLabel ?? words ?? field} (${code})`;
+    if (labels && Object.prototype.hasOwnProperty.call(labels, code)) return labels[code];
+    if (!/^[A-Z0-9]+(?:[_-][A-Z0-9]+)*$/.test(code)) return code;
+    if (!/^(?:[A-Z]{4,}|[A-Z]+(?:[_-][A-Z]+)+)$/.test(code)) return undefined;
+    return code[0] + code.slice(1).toLowerCase().replace(/[_-]/g, ' ');
 }
 
 function BenefitLines({ label, benefits }: { label: string; benefits?: Benefit[] }) {
@@ -62,9 +61,9 @@ function BenefitLines({ label, benefits }: { label: string; benefits?: Benefit[]
     return <ul className="space-y-1">{benefits.map((benefit, index) => (
         <li key={index}>{[
             label, `$${benefit.amount}`,
-            benefitDescription(benefit.coverageLevel, 'Coverage level'),
-            benefitDescription(benefit.network, 'Network'),
-            benefitDescription(benefit.period, 'Benefit period'),
+            benefitDescription(benefit.coverageLevel),
+            benefitDescription(benefit.network, networkLabels),
+            benefitDescription(benefit.period),
         ].filter(Boolean).join(' · ')}</li>
     ))}</ul>;
 }

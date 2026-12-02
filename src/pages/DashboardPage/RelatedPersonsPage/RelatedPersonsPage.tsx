@@ -1,6 +1,6 @@
 import { scannedPhotoSrc } from '../../../utils/fhirPhoto';
 import { useActAs } from "../../../hooks/useActAs";
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { FAMILY_SAVED, familySaveFailure, familySaveProblem, type FamilySaveProblem } from "./familySaveFailure";
 import { RelatedPerson, Attachment, HumanName } from "fhir/r4";
 import { useForm, FormProvider } from "react-hook-form";
@@ -16,7 +16,7 @@ import { useMyProxies, type MyProxy } from "../../../hooks/useMyProxies.tsx";
 import { announceAddedChild, type AcceptedLinkSnapshot } from "../../../hooks/acceptedLinkRefresh";
 import { useRereadWhileSeen } from "../../../hooks/useRereadWhileSeen";
 import { describeProxyCannotManageRelatedPersons, mayManageRelatedPersonsAsProxy, proxyStanding } from "../../../utils/proxyFormAuthority";
-import { GUARDIAN_KEEPS_GRANT_MESSAGE, guardianKeepsGrant } from "../../../utils/guardianKeepsGrant";
+import { GUARDIAN_KEEPS_GRANT_MESSAGE, coGuardianDetailsReadOnly, guardianKeepsGrant, hasRecordedGuardianship } from "../../../utils/guardianKeepsGrant";
 import { AddDependentDialog, ActivateChildDialog, InviteCoGuardianDialog, type GuardianStanding } from "./DependentActions";
 import { onViewerChange, viewerEpoch } from "../../../utils/writeThroughHold";
 import { RecordGuardianDialog } from "./RecordGuardianDialog";
@@ -50,6 +50,8 @@ import { invitationMailNotice, type InvitationMail } from "../../../services/inv
 import ConfirmActAsDialog from "../../../components/ActAs/ConfirmActAsDialog.tsx";
 import { ArrowLeftRight, Circle, HandHeart, MessageSquare, ScanEye, Minus, Plus, Receipt, SquareArrowRight, UserRoundPen, UserRoundPlus, Users } from "lucide-react";
 import { AddRow, PersonAction, PersonAvatar, PersonHead, useWideFamilyLayout, type PersonTone } from "./FamilyPerson";
+import { CaregiverVerifyAction } from "../../../components/ProofingBanner/ProofingBanner";
+import { useProofingServiceContext } from "../../../services/ProofingService";
 import { Skeleton } from "../../../components/ui/skeleton";
 import { Button } from "../../../components/ui/button";
 import {
@@ -261,11 +263,11 @@ const AcceptedLinkLine = ({ link, onRetry }: { link: AcceptedLinkSnapshot; onRet
   if (link.status === "updating") {
     return (
       <p role="status" className="ahr-family-note" data-testid="accepted-link-updating">
-        {added ? <>{name} was added.</> : <>You accepted {name}&rsquo;s invitation.</>} Updating your list&hellip;
+        {added ? <>{name} was added.</> : <>Your acceptance was saved.</>} Updating your list&hellip;
       </p>
     );
   }
-  const saved = added ? <>{name} was added</> : <>Your acceptance of {name}&rsquo;s invitation was saved</>;
+  const saved = added ? <>{name} was added</> : <>Your acceptance was saved</>;
   if (link.status === "refused") {
     return (
       <p role="alert" className="ahr-family-note" data-testid="accepted-link-refused">
@@ -278,8 +280,8 @@ const AcceptedLinkLine = ({ link, onRetry }: { link: AcceptedLinkSnapshot; onRet
     return (
       <p role="status" className="ahr-family-note" data-testid={`accepted-link-${link.status}`}>
         {link.status === "ended"
-          ? <>You accepted {name}&rsquo;s invitation, but it was to act as a guardian of someone who has since turned 18, so it gives no access now.</>
-          : <>{name}&rsquo;s invitation is no longer open, so it gives no access.</>}
+          ? <>The invitation was for guardianship. The person has since turned 18, so it gives no access now.</>
+          : <>This invitation is no longer open, so it gives no access.</>}
       </p>
     );
   }
@@ -310,6 +312,17 @@ const OwnAccountOnly = ({ subjectName }: { subjectName?: string }) => {
   );
 };
 
+const RefreshAfterVerification = ({ reread }: { reread: (signal?: AbortSignal) => Promise<void> }) => {
+  const { lastResult } = useProofingServiceContext();
+  useEffect(() => {
+    if (lastResult !== "verified") return;
+    const controller = new AbortController();
+    void reread(controller.signal);
+    return () => controller.abort();
+  }, [lastResult, reread]);
+  return null;
+};
+
 export const MyProxiesSection = () => {
   const {
     proxies, isLoading, error, refetch, rereadQuietly, refetchUntilHasLogin, acceptedLink, retryAcceptedLink,
@@ -330,11 +343,35 @@ export const MyProxiesSection = () => {
   const confirmGuardian = (proxy: MyProxy) => async (signal: AbortSignal): Promise<GuardianStanding> => {
     const fresh = await confirmProxies(signal);
     if (fresh.status !== "confirmed") return "unknown";
-    return fresh.proxies.some((row) => row.relatedPersonId === proxy.relatedPersonId && row.callerIsGuardian === true) ? "allowed" : "denied";
+    const current = fresh.proxies.find((row) => row.relatedPersonId === proxy.relatedPersonId && row.subjectPatientId === proxy.subjectPatientId);
+    // A whole index read can still omit a newly saved child. Only an explicit answer settles standing.
+    if (current?.callerIsGuardian === false) return "denied";
+    return current?.callerIsGuardian === true ? "allowed" : "unknown";
   };
   // A guardian-only form's settled answer, kept for this viewer and person after the form itself is retired.
   const [guardianAnswer, setGuardianAnswer] = useState<{ owner: string; text: string } | undefined>();
   const answerOwner = (proxy: MyProxy) => `${viewerEpoch()}|${proxy.relatedPersonId}`;
+  // A fresh read can temporarily leave the child out of the list. The open draft belongs to this
+  // viewer and link, and requires a fresh standing check on each send.
+  const [inviteFor, setInviteFor] = useState<{ proxy: MyProxy; viewer: number }>();
+  useEffect(() => onViewerChange(() => setInviteFor(undefined)), []);
+  const withInvite = (content: ReactNode) => (
+    <>
+      {content}
+      {inviteFor && inviteFor.viewer === viewerEpoch() && (
+        <InviteCoGuardianDialog
+          key={answerOwner(inviteFor.proxy)}
+          childPatientId={inviteFor.proxy.subjectPatientId}
+          childName={proxyLabels(inviteFor.proxy).subjectLabel}
+          guardianLinkId={inviteFor.proxy.relatedPersonId}
+          confirmEligible={confirmGuardian(inviteFor.proxy)}
+          onSettled={(text) => setGuardianAnswer({ owner: answerOwner(inviteFor.proxy), text })}
+          onInvited={rereadQuietly}
+          onDismiss={() => setInviteFor(undefined)}
+        />
+      )}
+    </>
+  );
   // A row is a person, not a control panel: everything a guardian can do about ONE dependent lives behind
   // their row. On a phone it opens over the list; from a tablet up it sits beside it, first person open.
   const wide = useWideFamilyLayout();
@@ -366,7 +403,7 @@ export const MyProxiesSection = () => {
   };
 
   if (isLoading) {
-    return (
+    return withInvite(
       <div className="ahr-family-list" data-testid="my-proxies-loading">
         {[...Array(2)].map((_, i) => (
           <Skeleton key={i} className="h-14 w-full rounded" />
@@ -376,7 +413,7 @@ export const MyProxiesSection = () => {
   }
 
   if (error) {
-    return (
+    return withInvite(
       <div className="flex items-center justify-between gap-2 p-3 rounded bg-muted text-sm text-destructive">
         <span>{error}</span>
         <Button type="button" variant="outline" size="sm" onClick={() => refetch()}>
@@ -387,8 +424,8 @@ export const MyProxiesSection = () => {
   }
 
   if (proxies.length === 0) {
-    if (acceptedLine) return <div className="ahr-family-list">{acceptedLine}</div>;
-    return (
+    if (acceptedLine) return withInvite(<div className="ahr-family-list">{acceptedLine}</div>);
+    return withInvite(
       // The shared empty state, with Add a child in it: the empty state is exactly where a parent adds
       // their first child. Reached only after `isLoading` returns above.
       <EmptyState
@@ -407,10 +444,8 @@ export const MyProxiesSection = () => {
     const { relationshipLine, subjectLabel } = proxyLabels(proxy);
     // Whether this person can sign in is said here, rather than left to be inferred from an action
     // disappearing. Compared against explicit values: an absent flag says nothing.
-    const login =
-      proxy.subjectHasLogin === true ? "they sign in themselves"
-        : proxy.subjectHasLogin === false ? "no login of their own"
-        : "";
+    const hasLogin = proxy.subjectHasSignedInThemselves === true || proxy.subjectHasLogin;
+    const login = hasLogin === true ? "Has their own login" : hasLogin === false ? "no login of their own" : "";
     return (
       <>
         <PersonHead
@@ -418,7 +453,7 @@ export const MyProxiesSection = () => {
           sub={[relationshipLine ?? PROXY_RELATIONSHIP_FALLBACK, login].filter(Boolean).join(" · ")}
           avatar={<PersonAvatar name={subjectLabel} tone={proxy.careTier === "full-proxy" ? "full" : undefined} />}
         />
-        {proxy.subjectHasLogin === true && (
+        {hasLogin === true && (
           <span className="sr-only" data-testid="proxy-has-login">Can sign in themselves</span>
         )}
         {guardianAnswer?.owner === answerOwner(proxy) && (
@@ -449,6 +484,7 @@ export const MyProxiesSection = () => {
                 You can still book visits and fill in forms for {subjectLabel}. Verify your identity to use full caregiver access.
               </p>
             )}
+          {proxy.tierReducedForProofing === true && proxy.tierUnresolved !== true && <CaregiverVerifyAction />}
           {proxy.careTier === "assist-only" && proxy.allowBillingView === true && (
             <PersonAction
               icon={Receipt}
@@ -486,10 +522,11 @@ export const MyProxiesSection = () => {
           {/* An existing login offers only a retained activation's Check; a fresh action requires a confirmed absence. */}
           {proxy.callerIsGuardian === true && (
             <ActivateChildDialog
-              hasLogin={proxy.subjectHasLogin !== false}
+              hasLogin={hasLogin !== false}
               confirmEligible={confirmGuardian(proxy)}
               onSettled={(text) => setGuardianAnswer({ owner: answerOwner(proxy), text })}
               childPatientId={proxy.subjectPatientId}
+              guardianLinkId={proxy.relatedPersonId}
               childName={subjectLabel}
               onActivated={() => refetchUntilHasLogin(proxy.subjectPatientId)}
               renderTrigger={(open, checking) => mayActAsGuardian(proxy) && (
@@ -503,21 +540,15 @@ export const MyProxiesSection = () => {
             />
           )}
           {/* Co-guardianship is a minor-child concept, offered only to a confirmed guardian of that child. */}
-          {proxy.subjectIsMinor === true && proxy.callerIsGuardian === true && (
-            <InviteCoGuardianDialog
-              confirmEligible={confirmGuardian(proxy)}
-              onSettled={(text) => setGuardianAnswer({ owner: answerOwner(proxy), text })}
-              childPatientId={proxy.subjectPatientId}
-              childName={subjectLabel}
-              onInvited={refetch}
-              renderTrigger={(open) => mayActAsGuardian(proxy) && (
-                <PersonAction
-                  icon={UserRoundPlus}
-                  label="Invite a co-guardian"
-                  sub="Another adult who can act for this child."
-                  onClick={() => { setGuardianAnswer(undefined); open(); }}
-                />
-              )}
+          {proxy.subjectIsMinor === true && mayActAsGuardian(proxy) && (
+            <PersonAction
+              icon={UserRoundPlus}
+              label="Invite a co-guardian"
+              sub="Another adult who can act for this child."
+              onClick={() => {
+                setGuardianAnswer(undefined);
+                setInviteFor({ proxy, viewer: viewerEpoch() });
+              }}
             />
           )}
           {/* From 16 until 18, the server asks for the teen's own contact details so the account can
@@ -534,8 +565,9 @@ export const MyProxiesSection = () => {
     );
   };
 
-  return (
+  return withInvite(
     <div className="ahr-family-panes">
+      {proxies.some(proxy => proxy.tierReducedForProofing === true) && <RefreshAfterVerification reread={rereadQuietly} />}
       <div>
         {acceptedLine}
         <div className="ahr-family-list">
@@ -626,6 +658,17 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
   const [direction, setDirection] = useState<RelatedDirection>("outbound");
   const { patientState } = usePatientServiceContext();
   const subjectIsMinor = isMinorPatient(patientState);
+  const actingProxy = actingAs && myProxies.find((proxy) => proxy.relatedPersonId === actingAs.relatedPersonId
+    && proxy.subjectPatientId === actingAs.subjectPatientId);
+  const switchedIntoChild = actingProxy?.subjectIsMinor
+    ?? Boolean(actingAs && patientState?.id === actingAs.subjectPatientId && subjectIsMinor);
+  const mayEditPersonDetails = (person?: RelatedPerson | null) => {
+    const switchedInLink = actingAs && person?.id && person.id !== actingAs.relatedPersonId
+      && person.patient?.reference === `Patient/${actingAs.subjectPatientId}`;
+    const detailsReadOnly = switchedInLink && (coGuardianDetailsReadOnly(person)
+      || (switchedIntoChild && hasRecordedGuardianship(person)));
+    return mayManagePerson(person) && !detailsReadOnly;
+  };
   const { createReferenceObject, transformToCodeableConcept } =
     useFhirServiceContext();
   const {
@@ -776,17 +819,16 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
   const [photo, setPhoto] = useState<Attachment | undefined>();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [loadingRelatedPerson, setLoadingRelatedPerson] = useState(false);
-  // A person whose grant the guardian keeps cannot be edited or removed here; an editor or confirmation already
-  // open when their record says so closes.
-  const editingKept = Boolean(editingRelatedPerson?.id) && guardianKeepsGrant(
+  // Close an open editor when the viewer or the grant changes and their details become read-only.
+  const editingBlocked = Boolean(editingRelatedPerson?.id) && !mayEditPersonDetails(
     relatedPersonsList.find((person) => person.id === editingRelatedPerson?.id) ?? editingRelatedPerson,
   );
   useEffect(() => {
-    if (!editingKept) return;
+    if (!editingBlocked) return;
     setShowAddEditModal(false);
     setShowDeleteModal(false);
     setEditingRelatedPerson(null);
-  }, [editingKept]);
+  }, [editingBlocked]);
   // An ended guardianship has no access left to end, so its details can still be edited but it offers no removal; a
   // confirmation already open when the grants say it ended closes.
   const editingEnded = Boolean(editingRelatedPerson?.id) && endedFor(grants, editingRelatedPerson?.id);
@@ -929,7 +971,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
     relatedPerson: RelatedPerson,
   ) => {
     event.stopPropagation();
-    if (guardianKeepsGrant(relatedPerson)) return;
+    if (!mayEditPersonDetails(relatedPerson)) return;
 
     // First set the editing person and open modal
     setEditingRelatedPerson(relatedPerson);
@@ -994,7 +1036,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
   };
 
   const onSubmit = async (data: any) => {
-    if (editingKept) return;
+    if (editingBlocked) return;
     if (!patientState) {
       toast.error("We could not tell whose account this is. Reload the page.", {
         position: "top-right",
@@ -1146,7 +1188,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
   };
 
   const handleDeleteRelatedPerson = async () => {
-    if (!editingRelatedPerson || editingKept || editingEnded) return;
+    if (!editingRelatedPerson || actingAs || editingBlocked || editingEnded) return;
 
     setDeleting(true);
     try {
@@ -1212,7 +1254,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
               tone={personTone(person, grant?.tier, !!grant && !pending && shouldShowPendingProofingBadge(grant.tier, shownProofing, subjectIsMinor))}
             />
           }
-          aside={mayManagePerson(person) ? (
+          aside={mayEditPersonDetails(person) ? (
             <button
               type="button"
               className="ahr-family-edit"
@@ -1295,6 +1337,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                     displayName={shownDisplayName || "this person"}
                     grant={grantFor(shownPerson.id)}
                     ended={endedFor(grants, shownPerson.id)}
+                    permissionsReadOnly={Boolean(actingAs)}
                     onRevoked={closePerson}
                   />
                 }
@@ -1432,8 +1475,8 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                 </>
               ) : selectedRelatedPerson && mayManagePerson(selectedRelatedPerson) && sheetView === "permissions" ? (
                 <>
-                  <DialogTitle className="sr-only">Update permissions</DialogTitle>
-                  <DialogDescription className="sr-only">What this person may do on your behalf.</DialogDescription>
+                  <DialogTitle className="sr-only">{actingAs ? "View permissions" : "Update permissions"}</DialogTitle>
+                  <DialogDescription className="sr-only">What this person may do for this account.</DialogDescription>
                   <CareAccess
                     subjectIsMinor={subjectIsMinor}
                     actingAs={actingAs}
@@ -1460,6 +1503,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                         grant={grantFor(selectedRelatedPerson.id)}
                         ended={endedFor(grants, selectedRelatedPerson.id)}
                         onUpdatePermissions={() => setSheetView("permissions")}
+                        permissionsReadOnly={Boolean(actingAs)}
                         onShowActivity={() => setSheetView("activity")}
                         onRevoked={closePerson}
                       />
@@ -1479,8 +1523,8 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
               <>
                 {/* Radix needs a title; the section below names the person visibly. */}
                 <SheetHeader className="sr-only">
-                  <SheetTitle>Update permissions</SheetTitle>
-                  <SheetDescription>What this person may do on your behalf.</SheetDescription>
+                  <SheetTitle>{actingAs ? "View permissions" : "Update permissions"}</SheetTitle>
+                  <SheetDescription>What this person may do for this account.</SheetDescription>
                 </SheetHeader>
                 <div className="ak-overlay__body flex-1">
                   <CareAccess
@@ -1508,7 +1552,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                   <FhirRelatedPersonDisplay
                     relatedPerson={selectedRelatedPerson}
                     setShowDisplaySheet={setShowDisplaySheet}
-                    handleEditClick={mayManagePerson(selectedRelatedPerson) ? handleEditClick : undefined}
+                    handleEditClick={mayEditPersonDetails(selectedRelatedPerson) ? handleEditClick : undefined}
                     selectedRelatedPerson={selectedRelatedPerson}
                   />
                 )}
@@ -1521,6 +1565,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                       grant={grantFor(selectedRelatedPerson.id)}
                       ended={endedFor(grants, selectedRelatedPerson.id)}
                       onUpdatePermissions={() => setSheetView("permissions")}
+                      permissionsReadOnly={Boolean(actingAs)}
                       onRevoked={() => {
                         setShowDisplaySheet(false);
                         setSelectedRelatedPerson(null);
@@ -1578,7 +1623,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
                   )}
 
                   <div className="flex justify-end gap-2 mt-6">
-                    {editingRelatedPerson && !editingEnded && (
+                    {editingRelatedPerson && !actingAs && !editingEnded && (
                       <Button
                         type="button"
                         variant="destructive"
@@ -1619,7 +1664,7 @@ const RelatedPersonsPage = ({ isRoot = false }: { isRoot?: boolean }) => {
             )}
 
             {/* Delete Confirmation Dialog */}
-            <Dialog open={showDeleteModal && !editingEnded} onOpenChange={setShowDeleteModal}>
+            <Dialog open={showDeleteModal && !actingAs && !editingEnded} onOpenChange={setShowDeleteModal}>
               <DialogContent className="sm:max-w-md lg:p-6 md:p-6 p-3">
                 <DialogHeader className="text-start">
                   <DialogTitle>{isPatient ? "Remove this person" : "Remove this person"}</DialogTitle>

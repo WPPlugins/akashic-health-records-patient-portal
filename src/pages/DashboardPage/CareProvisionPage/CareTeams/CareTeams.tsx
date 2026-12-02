@@ -1,5 +1,6 @@
 import { PATIENT_PAGE_LABELS } from "../../patientPageLabels";
 import { patientAccountLabel } from "../../../../utils/patientAccountLabel";
+import { caregiverRecordSubject } from "../../../../utils/caregiverRecordSubject";
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { CareTeam } from "fhir/r4";
@@ -105,6 +106,10 @@ const CareTeams = () => {
    * The patient side is a closed pair, so asking that question instead cannot rot as roles are added.
    */
   const staffIsViewing = !viewerIsPatient;
+  const subject = caregiverRecordSubject(actingAs);
+  const practicesHint = subject
+    ? `Find clinician details under ${patientAccountLabel("My practices", actingAs)}.`
+    : "You can find your clinicians under My practices.";
 
   const getParticipantCount = (careTeam: CareTeam): number => {
     return careTeam.participant?.length || 0;
@@ -120,7 +125,7 @@ const CareTeams = () => {
                 twice, which was already wrong before anyone asked who was reading it. */}
             {staffIsViewing
               ? "The practitioners and organizations caring for this patient."
-              : "The practitioners and organizations caring for you."}
+              : `The practitioners and organizations caring for ${subject ?? "you"}.`}
           </p>
         </div>
 
@@ -157,14 +162,14 @@ const CareTeams = () => {
         <div className="p-4 items-center justify-center text-center space-y-4 m-auto pt-[100px]">
           <FileText strokeWidth={1} size={50} className="mx-auto mb-5" />
           <p className="text-lg font-bold">
-            {staffIsViewing ? "No clinical care team recorded" : "No clinical care team yet"}
+            {staffIsViewing ? "No clinical care team recorded" : "No clinical care team recorded here"}
           </p>
           <p>
             {/* ⛔ The staff line must not tell a clinician to wait for somebody else — THEY are the care
                 team, and the Add button is right there. */}
             {staffIsViewing
               ? "No care team is recorded for this patient. Add a team to record who is involved in their care."
-              : "Your practice will add the people involved in your care here."}
+              : practicesHint}
           </p>
         </div>
       ) : loading ? (

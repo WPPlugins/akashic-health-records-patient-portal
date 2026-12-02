@@ -1,6 +1,7 @@
 import type { Schedule } from 'fhir/r4';
 import type { BookabilityBlocker } from './bookabilityReasons';
 import type { BandResult } from './scheduleUsable';
+import { calendarDateInZone, fhirCalendarDate, viewerTimeZone } from '../practiceTimezone';
 
 // The ONE place a schedule is judged against the patient's criteria. Every derived option list (service,
 // location, practitioner, and the card-040 ranker candidates) must go through this, so that a predicate which
@@ -134,6 +135,24 @@ export function evaluateScheduleMatch(
   }
 
   return { ok, blockers };
+}
+
+/** Explain an explicit video choice only when every eligible block has a confirmed past end date. */
+export function matchingVideoPeriodEnded(
+  schedules: Schedule[],
+  criteria: MatchCriteria,
+  ctx: MatchContext,
+  now: Date,
+  timeZoneFor: (schedule: Schedule) => string | null,
+): boolean {
+  if (!ctx.virtualLocationId || criteria.location !== ctx.virtualLocationId) return false;
+  const matching = matchSchedules(schedules, criteria, ctx);
+  return matching.length > 0 && matching.every((schedule) => {
+    const { start, end } = schedule.planningHorizon ?? {};
+    if (!start || !end || !Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end))) return false;
+    const zone = timeZoneFor(schedule) ?? viewerTimeZone();
+    return fhirCalendarDate(end, zone) < calendarDateInZone(now, zone);
+  });
 }
 
 // The distinct self-bookable services across the given blocks, each kept only if the gate lets the patient

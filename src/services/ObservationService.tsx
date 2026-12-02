@@ -1,6 +1,7 @@
 import { ownEntryBody, type EntrySource } from '../utils/ownEntryBody';
 import { withRead, type ReadOptions } from '../hooks/anchorView/readOptions';
-import { holdWrite, isHeld, overlayHeldBundle, startWrite, writtenSince } from '../utils/writeThroughHold';
+import { useInFlightPatientSearch } from '../hooks/useInFlightPatientSearch';
+import { holdWrite, isHeld, markSearchStarted, overlayHeldBundle, overlayHeldPage, startSearch, startWrite, writtenSince } from '../utils/writeThroughHold';
 import type { SaveTransport } from '../utils/saveOperation';
 import type { SelfReport } from '../utils/selfReport';
 import { asRecordChanged, ifMatch, PAGE_OUT_OF_DATE_MESSAGE, RecordChangedError } from '../utils/recordChanged';
@@ -491,7 +492,7 @@ export const useObservationService = () => {
     }, [patientState, cacheOwner.release]);
 
 
-    const fetchObservations = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<Observation>> => {
+    const readObservations = useCallback(async (patient: Patient, transport?: SaveTransport, options?: ReadOptions): Promise<Bundle<Observation>> => {
         const bundle = await fetchAllPagesAsBundle<Observation>((pageParam) => {
             let params = new URLSearchParams();
 
@@ -507,6 +508,25 @@ export const useObservationService = () => {
         // another's list.
         return overlayHeldBundle('Observation', bundle, (observation) => extractReferenceId(observation.subject) === patient.id) as Bundle<Observation>;
     }, [get, extractReferenceId]);
+
+    const fetchObservationsPage = useCallback(async (
+        patientId: string,
+        page?: string,
+        transport?: SaveTransport,
+        name?: string,
+    ): Promise<Bundle<Observation>> => {
+        const params = new URLSearchParams({ subject: `Patient/${patientId}`, _sort: '-date', _count: searchPageSize('50') });
+        if (name) params.set('code:text', name.replace(/[\\,$|]/g, '\\$&'));
+        if (page) params.set('page', page);
+        const started = startSearch();
+        const bundle = await get<Bundle<Observation>>(`${API_URL}/Observation?${params}`, transport);
+        return overlayHeldPage('Observation', markSearchStarted(bundle, started)) as Bundle<Observation>;
+    }, [get]);
+
+    const searchObservations = useInFlightPatientSearch('Observation', readObservations);
+    const fetchObservations = useCallback((patient: Patient, transport?: SaveTransport, options?: ReadOptions) =>
+        transport || options ? readObservations(patient, transport, options) : searchObservations(patient),
+    [readObservations, searchObservations]);
 
     const fetchObservationsWithPolling = useCallback(async (patient: Patient, forceReload = false): Promise<Bundle<Observation>> => {
         const now = Date.now();
@@ -528,7 +548,7 @@ export const useObservationService = () => {
         let entries: Observation[];
 
         do {
-            bundle = await fetchObservations(patient);
+            bundle = await (forceReload || shouldReload || lastUpserted ? readObservations(patient) : searchObservations(patient));
             entries = unpackBundle(bundle).filter((r) => !isArchived(r));
             found = lastUpserted ? entries.some(e => e.id === lastUpserted) || isHeld('Observation', lastUpserted) : true;
 
@@ -550,7 +570,7 @@ export const useObservationService = () => {
         cacheOwner.claim(patient.id, operation);
 
         return bundle;
-    }, [fetchObservations, unpackBundle, lastUpserted, shouldReload]);
+    }, [readObservations, searchObservations, unpackBundle, lastUpserted, shouldReload]);
 
     // `fresh`: the record as stored now, never the cached copy - what a refused save shows as "saved now".
     const fetchObservation = useCallback(async (id: string, fresh = false, transport?: SaveTransport): Promise<Observation> => {
@@ -981,6 +1001,7 @@ export const useObservationService = () => {
         setUnsaved,
 
         fetchObservations,
+        fetchObservationsPage,
         fetchObservationsWithPolling,
         fetchObservation,
         fetchObservationHistory,

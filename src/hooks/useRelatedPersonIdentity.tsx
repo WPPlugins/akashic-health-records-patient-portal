@@ -46,10 +46,12 @@ export const useRelatedPersonIdentity = (
     const joined = id ? confirmedJoins?.get(id) ?? current?.joined : undefined;
     const publish = useCallback((identity: RelatedPersonIdentity) => {
         if (!id || viewer !== viewerEpoch()) return;
-        if (confirmedJoins && typeof identity?.joined === 'boolean' && confirmedJoins.get(id) !== true) {
-            confirmedJoins.set(id, identity.joined);
+        // Verification proves they used their own account even if the sign-in marker is absent.
+        const joined = identity?.proofingStatus === 'verified' || identity?.joined;
+        if (confirmedJoins && typeof joined === 'boolean' && confirmedJoins.get(id) !== true) {
+            confirmedJoins.set(id, joined);
         }
-        setAnswer({ ...identity, id, viewer, failed: false });
+        setAnswer({ ...identity, joined, id, viewer, failed: false });
     }, [id, viewer, confirmedJoins]);
 
     // A return reruns the read below, so it keeps that read's abort and checks: a reply for an earlier
@@ -80,7 +82,7 @@ export const useRelatedPersonIdentity = (
     useRereadWhileInvited(followingSignIn, async (stillCurrent, signal) => {
         if (!id || viewer !== viewerEpoch()) return;
         const identity = await fetchRelatedPersonIdentity(id, signal);
-        if (stillCurrent() && viewer === viewerEpoch() && typeof identity?.joined === 'boolean') {
+        if (stillCurrent() && viewer === viewerEpoch() && (typeof identity?.joined === 'boolean' || identity?.proofingStatus === 'verified')) {
             publish(identity);
         }
     });

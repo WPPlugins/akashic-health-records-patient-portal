@@ -7,8 +7,10 @@ import {
   type BucketKey,
   type QueueItem,
 } from '../ClinicianOverviewPage/encounterLifecycle';
-import { readCheckoutDone } from '../../../utils/appointmentCheckout';
+import { awaitsCheckout } from '../../../utils/appointmentCheckout';
+import { formatElapsedSince } from '../../../utils/formatElapsedSince';
 import { isToday } from './frontDeskDay';
+import { getAppointmentArrivalTimeliness } from './receptionistAppointmentStatus';
 import { visitState } from '../../../utils/visitState';
 
 /**
@@ -157,7 +159,7 @@ export const BOARD_LATE_MINUTES = LATE_LADDER_MINUTES.warning;
  * spelling, raw minutes with no hour rollover, and an in-progress visit read `405m`. A shared answer that
  * lives inside one role's folder is one the next role does not find.
  */
-export { formatElapsedSince } from '../../../utils/formatElapsedSince';
+export { formatElapsedSince };
 
 /**
  * The four queues in the order the board renders them, which is also the order they are FUNDED in.
@@ -253,13 +255,11 @@ export const allocateQueueHeights = (
  * Which appointment statuses this board is willing to SHOW.
  *
  * Cancelled and entered-in-error stay out - the queues answer "what needs me now", and a cancelled
- * appointment needs nothing. `fulfilled` is out too: the visit is closed, and a finished ENCOUNTER is what
- * puts a patient in Checkout. `noshow` is a resolved outcome, not a job.
+ * appointment needs nothing. `noshow` is a resolved outcome, not a job.
  */
 const RESOLVED_APPOINTMENT_STATUSES = new Set<Appointment['status']>([
   'cancelled',
   'entered-in-error',
-  'fulfilled',
   'noshow',
 ]);
 
@@ -321,17 +321,19 @@ export const frontDeskQueueFor = (
   now: number,
   rooming = true,
 ): FrontDeskQueueKey | undefined => {
+  const status = item.appointment?.status;
   // A cancelled, missed or mistaken booking is out of live work, whatever visit record is still open; the
   // schedule and the chart show staff that it needs checking.
-  if (item.appointment && visitState(item.appointment.status) === 'ended') return undefined;
+  if (visitState(status) === 'ended') return undefined;
   const bucket: BucketKey = statusToBucket(item.status, 'support', encounterHasRoom(item.encounter), rooming);
 
+  if (bucket === 'seen') return awaitsCheckout(item.appointment, item.encounter) ? 'needs-you' : undefined;
+  // A completed appointment may still have an older check-in record. Only a finished visit can go to checkout.
+  if (status === 'fulfilled') return undefined;
   if (bucket === 'to-room') return 'waiting-room';
   if (bucket === 'roomed' || bucket === 'with-provider') return 'in-rooms';
-  if (bucket === 'seen') return 'needs-you';
 
   // No encounter yet. The appointment answers the rest.
-  const status = item.appointment?.status;
   if (!status || RESOLVED_APPOINTMENT_STATUSES.has(status)) return undefined;
   if (AWAITING_APPROVAL_STATUSES.has(status)) return 'needs-you';
 
@@ -366,15 +368,7 @@ const formatTime = (iso: string | undefined, now: number): string => {
   return `${day}\n${time}`;
 };
 
-/**
- * ALWAYS MINUTES, never rolled into hours - the drawing says "70m late", not "1h 10m late".
- *
- * And the reason generalises past this one string: these values sit in a column the eye is meant to run
- * down looking for the LARGEST number (§4.5 splits elapsed out precisely so it forms a tabular column).
- * Mixing "95m" and "1h 10m" in that column defeats it - the reader has to convert before comparing, on the
- * one screen whose whole job is being scannable.
- */
-const formatMinutesLate = (minutes: number): string => `${minutes}m late`;
+export const formatMinutesLate = (minutes: number): string => `${formatElapsedSince(0, minutes * 60_000)} late`;
 
 /** Joined with the board's separator, dropping anything absent - never a placeholder for a missing fact. */
 // Between the start of a booked visit and its late alert, the row says when the alert comes, so a patient
@@ -493,6 +487,10 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
       continue;
     }
 
+    const appointment = item.appointment;
+    const lateArrival = appointment && ARRIVED_APPOINTMENT_STATUSES.has(appointment.status)
+      && getAppointmentArrivalTimeliness(appointment) === 'late' ? 'Late arrival' : undefined;
+
     if (queue === 'in-rooms') {
       const state = IN_ROOM_STATE[item.status] ?? { label: 'in a room', tone: 'plain' as StateTone };
       const since = startMs(item.encounter?.period?.start);
@@ -508,7 +506,7 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
         queues.waitingRoom.push({
           ...base,
           queue: 'waiting-room',
-          detail: detailOf(practitioner, tasks?.label, flag),
+          detail: detailOf(lateArrival, practitioner, tasks?.label, flag),
           state: ROOMLESS_STATE[item.status] ?? state,
           elapsedSince: since,
           rail: 'in-encounter',
@@ -561,7 +559,7 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
 
       queues.waitingRoom.push({
         ...base,
-        detail: detailOf(practitioner, taskProgressInDetail, flag),
+        detail: detailOf(lateArrival, practitioner, taskProgressInDetail, flag),
         state,
         elapsedSince: since,
         action: tasks?.outstanding
@@ -607,13 +605,11 @@ export const buildFrontDeskQueues = (inputs: FrontDeskInputs): FrontDeskQueues =
 
     // Needs you - three different jobs, and each names the query that produced it.
     if (statusToBucket(item.status, 'support') === 'seen') {
-      // The desk said checkout is done; the visit stays in the patient's history, off this board.
-      if (readCheckoutDone(item.appointment)) continue;
       const balance = balanceLabel(item);
       queues.needsYou.push({
         ...base,
         detail: detailOf('visit finished', balance, flag),
-        state: { label: 'ready to check out', tone: 'good' },
+        state: { label: 'Open checkout', tone: 'good' },
         elapsedSince: startMs(item.encounter?.period?.end),
         action: { kind: 'check-out', label: 'Check out' },
         rail: 'checkout',

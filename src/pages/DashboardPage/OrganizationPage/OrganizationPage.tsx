@@ -145,40 +145,48 @@ const OrganizationPage = () => {
   // Whether the practice holds its permanent web address: "checking" until read, undefined on failure.
   const [addressClaimed, setAddressClaimed] = useState<boolean | "checking" | undefined>("checking");
   const [addressReads, setAddressReads] = useState(0);
+  const [claimedAddress, setClaimedAddress] = useState<{ practiceId?: string; hostname: string }>();
   useEffect(() => {
     if (!isOverviewRoute || !canManageOrganization) return;
     let active = true;
     setAddressClaimed("checking");
     fetchMyPracticeHostname()
       .then((mine) => {
-        if (active) setAddressClaimed(mine.claimed);
+        if (!active) return;
+        setAddressClaimed(mine.claimed);
+        setClaimedAddress(mine.claimed && mine.hostname ? { practiceId, hostname: mine.hostname } : undefined);
       })
       .catch(() => {
-        if (active) setAddressClaimed(undefined);
+        if (!active) return;
+        setAddressClaimed(undefined);
+        setClaimedAddress(undefined);
       });
     return () => {
       active = false;
     };
-  }, [canManageOrganization, fetchMyPracticeHostname, isOverviewRoute, wpOrganization.current?.id, addressReads]);
-  const { locationsList, locationsBundle, error: locationsError, loadLocations, clearError: clearLocationsError } = useFhirLocations({
+  }, [canManageOrganization, fetchMyPracticeHostname, isOverviewRoute, practiceId, addressReads]);
+  const locationsRead = useFhirLocations({
     autoLoad: isOverviewRoute && canViewOrganization,
   });
+  const { locationsList, locationsBundle, error: locationsError, loadLocations, clearError: clearLocationsError } = locationsRead;
   const billing = useBillingContext();
+  const servicesRead = useFhirHealthcareServices({
+    autoLoad: isOverviewRoute && canViewOrganization,
+  });
   const {
     healthcareServicesList,
     healthcareServicesBundle,
     error: servicesError,
     loadHealthcareServices,
-  } = useFhirHealthcareServices({
-    autoLoad: isOverviewRoute && canViewOrganization,
-  });
+  } = servicesRead;
   // - `loading` is passed on DELIBERATELY. `practitionersList` initialises to `[]`, so an
   // unloaded list and a practice with no clinicians are the same value, and the seat card cannot tell them
   // apart on its own. Without this it renders "0 active clinician seats - your first clinician is free"
   // before the staff have arrived, which is a promise about money made from data we do not have yet.
-  const { practitionersList, practitionersBundle, error: practitionersError, errorIsPermissionDenial, loadPractitioners } = useFhirPractitioners({
+  const practitionersRead = useFhirPractitioners({
     autoLoad: isOverviewRoute && canViewOrganization,
   });
+  const { practitionersList, practitionersBundle, error: practitionersError, errorIsPermissionDenial, loadPractitioners } = practitionersRead;
   const [displayOrg, setDisplayOrg] = useState<Organization | null>(
     wpOrganization.current,
   );
@@ -191,12 +199,6 @@ const OrganizationPage = () => {
   useEffect(() => {
     setDisplayOrg(wpOrganization.current);
   }, [wpOrganization.current]);
-
-  useEffect(() => {
-    if (isStaffContext && !canViewOrganization) {
-      navigate('/dashboard/profile', { replace: true });
-    }
-  }, [canViewOrganization, isStaffContext, navigate]);
 
   useEffect(() => {
     if (environment.inSandboxMode) {
@@ -322,6 +324,7 @@ const OrganizationPage = () => {
 
       <PracticeDashboardPage
         organization={displayOrg}
+        readinessReads={{ practitioners: practitionersRead, services: servicesRead, locations: locationsRead }}
         locationsCount={listCount(locationsError, locationsBundle, siteLocationsList.length)}
         servicesCount={listCount(servicesError, healthcareServicesBundle, healthcareServicesList.length)}
         peopleCount={refusedOr(practitionersRefused, listCount(practitionersError, practitionersBundle, practitionersList.length))}
@@ -339,13 +342,18 @@ const OrganizationPage = () => {
         onOwnerChanged={rereadAfterOwnerChange}
         onOperatingScopeChanged={(saved) => setDisplayOrg((org) => (org && org.id === saved.id && !olderThan(saved, org) ? saved : org))}
         addressClaimed={addressClaimed}
-        onAddressClaimed={() => setAddressClaimed(true)}
+        claimedHostname={claimedAddress?.practiceId === practiceId ? claimedAddress?.hostname : undefined}
+        onAddressClaimed={(hostname) => {
+          setAddressClaimed(true);
+          setClaimedAddress({ practiceId, hostname });
+        }}
         statusRead={statusRead}
         onRetryStatus={retryStatus}
         onRetryAddress={() => setAddressReads((n) => n + 1)}
         primaryLocation={primaryLocation}
         onLocationSaved={clearLocationsError}
         canManageOrganization={canManageOrganization}
+        canDeclarePart2={canManageOrganization && activeWorkspace === USER_ROLES.ADMIN}
         canOpenPaymentsSetup={isStaffContext && Boolean(activeWorkspace) && viewerIsOwner === true && canManage("billing")}
         canViewStaff={!isStaffContext || canView("staff")}
         canManageStaff={isStaffContext && canManage("staff")}

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { loadStripe, type Stripe, type StripeEmbeddedCheckout } from '@stripe/stripe-js';
+import { loadStripe } from '@stripe/stripe-js/pure';
+import type { Stripe, StripeEmbeddedCheckout } from '@stripe/stripe-js';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog';
 import { environment } from '../../environments/environment';
 import { publishableKeyForStack } from '../../utils/stripePublishableKey';

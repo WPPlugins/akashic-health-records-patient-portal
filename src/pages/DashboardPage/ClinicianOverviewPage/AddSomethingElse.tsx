@@ -1,3 +1,4 @@
+import { minimumSearchHint, MIN_RECORD_SEARCH_LENGTH } from '../../../utils/searchQuery';
 import React, { useId, useState } from 'react';
 import { Search } from 'lucide-react';
 import { shortList } from '../../../utils/recordActions';
@@ -43,6 +44,7 @@ interface Props {
     onChoose: (kind: ProposalKind, prefilled: Record<string, unknown>) => void;
     /** Opens the document form for this patient; left out, no document choice is offered. */
     onAddDocument?: () => void;
+    onRecordVitals?: () => void;
 }
 
 const KIND_LABEL: Partial<Record<ProposalKind, string>> = {
@@ -96,7 +98,7 @@ const DocumentRow: React.FC<{ onAddDocument: () => void }> = ({ onAddDocument })
 );
 const DOCUMENT_WORDS = ['document', 'file', 'letter', 'scan', 'upload'];
 
-export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialty, onChoose, onAddDocument }) => {
+export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialty, onChoose, onAddDocument, onRecordVitals }) => {
     const [query, setQuery] = useState('');
     const { searching, things, unavailable } = useRecordThingSearch(query);
     // At 390 the field is about 170px, and the drawn hint was cut at "...or type". A phone gets the field's
@@ -107,6 +109,14 @@ export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialt
     const typed = query.trim() !== '';
     const kinds = shortList(recents, specialty);
     const needle = query.trim().toLowerCase();
+    const canSearch = needle.length >= MIN_RECORD_SEARCH_LENGTH;
+    const vitalsRow = onRecordVitals && (!typed || 'record vitals'.includes(needle)) && (
+        <li>
+            <button type="button" className="w-full rounded-md border border-border px-2.5 py-2 text-left text-sm hover:bg-accent" onClick={onRecordVitals}>
+                Record vitals
+            </button>
+        </li>
+    );
     const documentMatches = Boolean(onAddDocument) && needle.length >= 3 && DOCUMENT_WORDS.some((word) => word.startsWith(needle) || needle.includes(word));
 
     return (
@@ -129,23 +139,29 @@ export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialt
                 <div className="space-y-1">
                     <h5 className="text-xs font-medium uppercase text-muted-foreground">Matches</h5>
 
-                    {searching && <p className="text-sm text-muted-foreground">Searching&hellip;</p>}
+                    {!canSearch && <p className="text-sm text-muted-foreground" role="status">{minimumSearchHint(MIN_RECORD_SEARCH_LENGTH)}</p>}
+                    {canSearch && searching && <p className="text-sm text-muted-foreground">Searching&hellip;</p>}
 
                     {/*
                         A SEARCH THAT FINDS NOTHING SAYS SO, rather than falling back to the kinds.
                         Silently showing them reads as "these are your matches" and sends somebody
                         hunting for what they typed among four rows with nothing to do with it.
                     */}
-                    {documentMatches && <ul className="space-y-1"><DocumentRow onAddDocument={onAddDocument!} /></ul>}
+                    {(documentMatches || vitalsRow) && (
+                        <ul className="space-y-1">
+                            {vitalsRow}
+                            {documentMatches && <DocumentRow onAddDocument={onAddDocument!} />}
+                        </ul>
+                    )}
 
-                    {!searching && things.length === 0 && !documentMatches && (
+                    {canSearch && !searching && things.length === 0 && !documentMatches && !vitalsRow && (
                         <p className="text-sm text-muted-foreground">
                             Nothing matches &ldquo;{query.trim()}&rdquo;. Try a different word.
                         </p>
                     )}
 
                     <ul className="space-y-1">
-                        {things.map((thing) => (
+                        {canSearch && things.map((thing) => (
                             <ThingRow key={`${thing.kind}:${thing.id}`} thing={thing} term={query} onChoose={onChoose} />
                         ))}
                     </ul>
@@ -155,7 +171,7 @@ export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialt
                         when the drug lookup was simply down, concludes the drug is not orderable here
                         and goes elsewhere - which is worse than being told to try again.
                     */}
-                    {unavailable.length > 0 && (
+                    {canSearch && unavailable.length > 0 && (
                         <p className="text-sm text-warning">
                             Could not search {unavailable.join(' or ')} just now, so any of those are missing
                             from this list.
@@ -213,6 +229,7 @@ export const AddSomethingElse: React.FC<Props> = ({ mostAdded, recents, specialt
                                     </button>
                                 </li>
                             ))}
+                            {vitalsRow}
                             {onAddDocument && <DocumentRow onAddDocument={onAddDocument} />}
                         </ul>
                     </div>

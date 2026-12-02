@@ -2,8 +2,9 @@ import { PatientQueueView, type PatientQueueProps } from "./PatientQueue.tsx";
 import { usePatientQueue } from "./usePatientQueue.ts";
 import NextAppointment from "./NextAppointment.tsx";
 import EverythingElse from "./EverythingElse.tsx";
+import type { ComponentProps } from "react";
 
-export const PatientHomeColumns = (props: PatientQueueProps) => {
+export const PatientHomeColumns = ({ appointments, visitOf, ...props }: PatientQueueProps & ComponentProps<typeof NextAppointment>) => {
   const tiers = usePatientQueue(undefined, props.packetRead?.packets, props.readerIsHelper ?? false);
 
   return (
@@ -12,7 +13,7 @@ export const PatientHomeColumns = (props: PatientQueueProps) => {
         <PatientQueueView {...props} tiers={tiers} />
       </div>
       <aside className="ak-home__reference space-y-3">
-        <NextAppointment />
+        <NextAppointment appointments={appointments} visitOf={visitOf} />
         <EverythingElse />
       </aside>
     </div>

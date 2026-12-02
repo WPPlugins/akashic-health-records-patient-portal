@@ -3,7 +3,7 @@ Contributors: codemonkeys
 Tags: patient portal, appointment booking, ehr, telehealth, hipaa
 Requires at least: 6.6
 Tested up to: 7.1.4
-Stable tag: 1.1.7
+Stable tag: 1.1.8
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -140,6 +140,15 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 
 == Changelog ==
 
+= 1.1.8 =
+* Clinicians see a live count of unread messages on their Today page.
+* The front desk reconnects and catches up on appointments after a lost connection or a return to the tab.
+* Booking follows the practice's video visit setting and speaks to the patient.
+* Referrals show the incoming patient's details and make calls to the patient easier.
+* Forms can be assigned from the front desk and show full standard question names.
+* Practice setup asks for the 42 CFR Part 2 status before records are shared, and share history keeps later team changes apart.
+* Condition, body part and allergy searches say to type at least 3 letters.
+
 = 1.1.7 =
 * The front desk schedule loads faster.
 * Medicine, allergy, condition, and reading labels are easier to understand.
@@ -203,6 +212,9 @@ Akashic uses authentication, role-based access controls, sharing permissions, an
 * Family and caregiver access with sharing permissions.
 
 == Upgrade Notice ==
+
+= 1.1.8 =
+Back up your website, then update to 1.1.8. The front desk stays current after a lost connection, and record sharing asks for the practice's Part 2 status first.
 
 = 1.1.7 =
 Back up your website, then update to 1.1.7 for a faster front desk schedule and clearer record labels.

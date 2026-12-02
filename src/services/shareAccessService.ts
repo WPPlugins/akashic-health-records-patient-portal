@@ -47,7 +47,15 @@ export interface SignedAuthorization {
   state: "approving" | "approved";
   signedAt: string;
   approvedAt?: string;
-  recipient: { registryName: string; npi: string };
+  consentId?: string;
+  documentHash?: string;
+  recipient: {
+    registryName: string;
+    npi: string;
+    practitionerId?: string;
+    accountName?: string;
+    accountEmail?: string;
+  };
   signedText: string;
   teamId: string;
 }

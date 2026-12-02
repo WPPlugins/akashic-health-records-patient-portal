@@ -505,7 +505,12 @@ export const useHttpService = () => {
         // An answer for an operation that has moved on is not published, even to the write-through hold.
         await admitAnswer(options);
         options.admit?.('answer');
-        holdResponse(method, url, resourceFromAnswer ? resourceFromAnswer(answer) : answer, startedIn);
+        const resource = resourceFromAnswer ? resourceFromAnswer(answer) : answer;
+        if (Array.isArray(resource) && resourceFromAnswer) {
+            for (const entry of resource) holdResponse(method, url, entry, startedIn);
+        } else {
+            holdResponse(method, url, resource, startedIn);
+        }
         return { data: answer, status: response.status, header };
     }, [fetchWithAuth, checkErrorResponse, admitAnswer]);
 

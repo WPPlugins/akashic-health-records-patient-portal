@@ -99,7 +99,7 @@ export const MyProvidersPage = () => {
           title="No practices yet"
           description={
             actingAs
-              ? "A practice appears here once they book a visit and give the practice permission to see their record."
+              ? "This list shows practices where they have a booking and have given the practice permission to see their record. Appointments can still show cancelled bookings and bookings while permission is pending."
               : entryOrgName
               ? `${entryOrgName} appears here once you have booked an appointment with them and given them permission to see your record. Signing in on their site does not add them on its own.`
               : "A practice appears here once you have booked an appointment with them and given them permission to see your record. Signing in does not add one on its own."

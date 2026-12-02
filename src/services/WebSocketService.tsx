@@ -3,13 +3,26 @@ import { useAuthServiceContext } from './AuthService';
 import { useHttpService } from './HttpService';
 import { environment } from '../environments/environment.ts';
 import { usePatientServiceContext } from './PatientService.tsx';
+import { holdSlotBroadcast } from '../utils/booking/slotBroadcast';
+import { viewerEpoch } from '../utils/writeThroughHold';
 import { HEARTBEAT_SECONDS } from './presenceConstants';
 import { FRONT_DESK_TASK_QUERY, isFrontDeskWorkspace } from '../utils/deskDiagnosticTasks';
+import { isOrglessPatientsHost } from '../utils/hostedMount';
+import { API_CONTRACT } from '../config/apiContract';
 
 const WS_URL = environment.websocketApi;
+const INITIAL_RETRY_MS = 1_000;
+const MAX_RETRY_MS = 30_000;
+const MISSED_DESK_HEARTBEATS = 2;
+
+const mayRetryTicket = (error: unknown): boolean => {
+    const status = (error as { status?: unknown } | null)?.status;
+    return typeof status !== 'number' || status === 408 || status === 429 || status >= 500;
+};
 
 interface WebSocketContextType {
     isConnected: boolean;
+    recoveryCount: number;
     connect: () => void;
     disconnect: () => void;
     sendMessage: (payload: { action: string; data: any }) => boolean;
@@ -18,15 +31,18 @@ interface WebSocketContextType {
 }
 
 export const useWebSocketService = () => {
-    const { currentUser, wpOrganization, userRole, USER_ROLES, selectedWorkspace } = useAuthServiceContext();
+    const { currentUser, wpOrganization, userRole, USER_ROLES, selectedWorkspace, actingAs } = useAuthServiceContext();
     const frontDesk = isFrontDeskWorkspace({ selectedWorkspace, userRole });
+    const ownPatientSocket = isOrglessPatientsHost() && !actingAs && currentUser?.fhir?.resourceType === 'Patient';
     const { post } = useHttpService();
     const { patientState } = usePatientServiceContext();
     const ws = useRef<WebSocket | null>(null);
     const reconnectTimeoutRef = useRef<number | null>(null);
     const heartbeatIntervalRef = useRef<number | null>(null);
     const shouldReconnect = useRef<boolean>(false);
+    const retryAttempt = useRef(0);
     const [isConnected, setIsConnected] = useState<boolean>(false);
+    const [recoveryCount, setRecoveryCount] = useState(0);
     const channels = useRef<Map<string, ((data: any) => void)[]>>(new Map());
     // One socket at a time. createConnection awaits a handshake before opening, so two overlapping calls
     // each opened one and the loser stayed open, registered, with nobody reading it.
@@ -55,9 +71,11 @@ export const useWebSocketService = () => {
         currentUser?.cognito?.sub ?? '',
         currentUser?.fhir?.id ?? '',
         patientState?.id ?? '',
+        actingAs?.relatedPersonId ?? '',
         wpOrganization.current?.id ?? '',
         userRole ?? '',
         frontDesk,
+        ownPatientSocket,
     ].join('|');
 
     /**
@@ -65,8 +83,8 @@ export const useWebSocketService = () => {
  * objects from the deps without this would close over whatever they were on the render that last
  * changed the key - a stale-closure bug that shows up as a socket opened for the previous patient.
  */
-    const latest = useRef({ currentUser, patientState, wpOrganization, userRole, frontDesk });
-    latest.current = { currentUser, patientState, wpOrganization, userRole, frontDesk };
+    const latest = useRef({ currentUser, patientState, wpOrganization, userRole, frontDesk, ownPatientSocket, identityKey });
+    latest.current = { currentUser, patientState, wpOrganization, userRole, frontDesk, ownPatientSocket, identityKey };
 
     const subscribe = useCallback((channel: string, callback: (data: any) => void) => {
         if (!channels.current.has(channel)) {
@@ -130,55 +148,89 @@ export const useWebSocketService = () => {
         clearReconnectTimeout();
 
         const token = ++creation.current;
+        const connectedViewer = viewerEpoch();
+        const live = latest.current;
+        const owns = () => shouldReconnect.current && token === creation.current
+            && live.identityKey === latest.current.identityKey;
+        const retry = () => {
+            if (!owns() || reconnectTimeoutRef.current !== null) return;
+            const delay = Math.min(MAX_RETRY_MS, INITIAL_RETRY_MS * 2 ** retryAttempt.current);
+            retryAttempt.current += 1;
+            reconnectTimeoutRef.current = window.setTimeout(() => {
+                reconnectTimeoutRef.current = null;
+                if (owns()) void createConnection();
+            }, delay);
+        };
 
         try {
             // Read through the ref - see `latest` above. The dependency list carries the identity KEY,
             // not these objects, so reading them from the closure would risk a stale one.
-            const live = latest.current;
             const cognitoUser = live.currentUser?.cognito;
             const fhirResource = live.userRole === USER_ROLES.RELATED_PERSON
                 ? live.patientState
                 : live.currentUser?.fhir;
 
-            if (!cognitoUser || !fhirResource || !live.wpOrganization.current?.id) {
+            if (!cognitoUser || !fhirResource || (!live.wpOrganization.current?.id && !live.ownPatientSocket)) {
                 return;
             }
 
             // Fetch a single-use handshake ticket from the authenticated REST API, then open the socket
             // with only the opaque ticket in the URL - never the reusable Cognito JWT. The ticket carries
             // the identity + org the server verified at mint time, so no other query params are needed.
-            let ticket: string | undefined;
-            try {
-                const query = live.frontDesk ? `?${FRONT_DESK_TASK_QUERY}` : '';
-                const res = await post<{ ticket: string }>(`${environment.apiUrl}/ws-ticket${query}`, {});
-                ticket = res?.ticket;
-            } catch (error) {
-                console.error('Failed to obtain WebSocket handshake ticket', error);
-                return;
-            }
+            const query = live.frontDesk ? `?${FRONT_DESK_TASK_QUERY}` : '';
+            const { ticket } = await post<{ ticket: string }>(`${environment.apiUrl}/ws-ticket${query}`, {}) ?? {};
+            if (!owns()) return;
             if (!ticket) {
+                retry();
                 return;
             }
-            if (token !== creation.current || live.frontDesk !== latest.current.frontDesk) {
-                return;
-            }
-            ws.current = new WebSocket(`${WS_URL}?ticket=${encodeURIComponent(ticket)}`);
-
-            ws.current.onopen = () => {
-                console.log('WebSocket connection established');
-                setIsConnected(true);
+            const socket = new WebSocket(`${WS_URL}?ticket=${encodeURIComponent(ticket)}&contract=${API_CONTRACT}`);
+            ws.current = socket;
+            const ownsSocket = () => owns() && ws.current === socket;
+            let unansweredHeartbeats = 0;
+            const reconnect = () => {
+                if (!ownsSocket()) return;
+                setIsConnected(false);
+                ws.current = null;
                 clearHeartbeat();
-                heartbeatIntervalRef.current = window.setInterval(() => {
-                    if (ws.current && ws.current.readyState === WebSocket.OPEN) {
-                        ws.current.send(JSON.stringify({ action: 'heartbeat', data: {} }));
-                    }
-                }, HEARTBEAT_SECONDS * 1000);
+                retry();
             };
 
-            ws.current.onmessage = (event) => {
-                if (live.frontDesk !== latest.current.frontDesk) return;
+            const heartbeat = () => {
+                if (!ownsSocket()) return;
+                if (live.frontDesk && (unansweredHeartbeats >= MISSED_DESK_HEARTBEATS || socket.readyState !== WebSocket.OPEN)) {
+                    reconnect();
+                    socket.close();
+                    return;
+                }
+                if (socket.readyState === WebSocket.OPEN) {
+                    if (live.frontDesk) unansweredHeartbeats += 1;
+                    socket.send(JSON.stringify({ action: 'heartbeat', data: live.frontDesk ? { acknowledge: true } : {} }));
+                }
+            };
+
+            socket.onopen = () => {
+                if (!ownsSocket()) return;
+                console.log('WebSocket connection established');
+                setIsConnected(true);
+                if (retryAttempt.current > 0) setRecoveryCount(count => count + 1);
+                retryAttempt.current = 0;
+                clearHeartbeat();
+                heartbeatIntervalRef.current = window.setInterval(heartbeat, HEARTBEAT_SECONDS * 1000);
+                if (live.frontDesk) heartbeat();
+            };
+
+            socket.onmessage = (event) => {
+                if (!ownsSocket()) return;
                 try {
                     const { action, data } = JSON.parse(event.data);
+                    if (action === 'heartbeat.ack') {
+                        unansweredHeartbeats = 0;
+                        return;
+                    }
+                    if (connectedViewer === viewerEpoch()) {
+                        holdSlotBroadcast(action, data);
+                    }
 
                     if (channels.current.has(action)) {
                         const callbacks = channels.current.get(action);
@@ -195,30 +247,20 @@ export const useWebSocketService = () => {
                 }
             };
 
-            ws.current.onclose = (event) => {
+            socket.onclose = (event) => {
+                if (!ownsSocket()) return;
                 console.log(`WebSocket connection closed: Code ${event.code}`);
-                setIsConnected(false);
-                ws.current = null;
-                clearHeartbeat();
-
-                if (shouldReconnect.current) {
-                    console.log('Scheduling reconnection attempt in 5 seconds...');
-                    reconnectTimeoutRef.current = window.setTimeout(() => {
-                        reconnectTimeoutRef.current = null;
-                        if (shouldReconnect.current) {
-                            console.log('Attempting to reconnect...');
-                            createConnection();
-                        }
-                    }, 5000);
-                }
+                reconnect();
             };
 
-            ws.current.onerror = (error) => {
+            socket.onerror = (error) => {
                 console.error('WebSocket error:', error);
             };
         } catch (error) {
+            if (!owns()) return;
             console.error('Error creating WebSocket connection:', error);
             setIsConnected(false);
+            if (mayRetryTicket(error)) retry();
         }
         // ⛔ `identityKey`, never `currentUser`/`patientState` — see the note on `identityKey`. Adding an
         // object back here reintroduces the duplicate ticket, and it will look like a harmless tidy-up.
@@ -226,6 +268,7 @@ export const useWebSocketService = () => {
 
     const connect = useCallback(() => {
         shouldReconnect.current = true;
+        retryAttempt.current = 0;
         createConnection();
     }, [createConnection]);
 
@@ -249,6 +292,7 @@ export const useWebSocketService = () => {
 
     return {
         isConnected,
+        recoveryCount,
         connect,
         disconnect,
         sendMessage,

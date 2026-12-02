@@ -139,15 +139,14 @@ export const appointmentTaskSummary = (
   const done = tasks.filter((task) => task.status === "completed").length;
   const total = tasks.length;
   const noun = total === 1 ? "task" : "tasks";
+  const completedQuantity = total === 2 ? "Both" : `All ${total}`;
 
   return {
     total,
     done,
-    // "All 2 tasks done" rather than "2 of 2": a patient who is ready should read that in one glance,
-    // not do the arithmetic themselves.
     sentence:
       done === total
-        ? (total === 1 ? "Task done before this visit" : `All ${total} tasks done before this visit`)
+        ? (total === 1 ? "Task done before this visit" : `${completedQuantity} tasks done before this visit`)
         : `${done} of ${total} ${noun} done before this visit`,
   };
 };

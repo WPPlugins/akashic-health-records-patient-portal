@@ -122,12 +122,18 @@ export const unionAvailability = <TEvent extends DatedAvailabilityEvent>(
     perSchedule: ScheduleWithEvents<TEvent>[],
 ): TEvent[] => perSchedule.flatMap(({ events }) => availabilityWindowsFor(events));
 
+export const blocksCoveringDate = <TEvent extends DatedAvailabilityEvent>(
+    perSchedule: ScheduleWithEvents<TEvent>[],
+    dateISO: string,
+    zone?: string | null,
+): ScheduleWithEvents<TEvent>[] => perSchedule.filter(({ events }) =>
+    availabilityWindowsFor(events).some((event) => localDateOf(event.start, zone) === dateISO),
+);
+
 /**
  * Which schedule owns this date?
  *
- * Needed because the union answers "can this day be booked" while everything downstream - the slot
- * fetch, the timezone the hours are written in, the block the appointment is filed against - is still a
- * question about ONE schedule. Choosing the day from a union and then filing it against whichever
+ * The appointment is filed against one block. Choosing the day from a union and then filing it against whichever
  * schedule happened to be selected is how a Thursday booking lands on the Mon/Wed block.
  *
  * Two blocks can cover one day (a morning and an afternoon shift). The block already chosen stays while it
@@ -143,9 +149,7 @@ export const scheduleCoveringDate = <TEvent extends DatedAvailabilityEvent>(
     if (!dateISO) return undefined;
 
     const zone = keep?.zone;
-    const covering = perSchedule.filter(({ events }) =>
-        availabilityWindowsFor(events).some((event) => localDateOf(event.start, zone) === dateISO),
-    );
+    const covering = blocksCoveringDate(perSchedule, dateISO, zone);
     const at = keep?.time ? dateISO + 'T' + keep.time.slice(0, 5) : '';
     const holdingTime = at
         ? covering.filter(({ events }) => availabilityWindowsFor(events).some((event) =>

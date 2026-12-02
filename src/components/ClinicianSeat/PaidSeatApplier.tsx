@@ -83,7 +83,7 @@ export const PaidSeatApplier = () => {
   // Coming back to the page tries an unsettled request again, as a fresh visit would.
   useRereadOnReturn(useCallback(() => {
     requests.current.forEach((request) => { if (!request.settled && !request.busy) request.tries = 0; });
-    void refreshBilling();
+    void refreshBilling({ background: true });
   }, [refreshBilling]));
 
   return null;

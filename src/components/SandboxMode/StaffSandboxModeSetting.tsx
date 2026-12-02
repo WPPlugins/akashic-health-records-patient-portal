@@ -5,8 +5,8 @@ import { environment } from '../../environments/environment';
 import { SANDBOX_ACCESS_CHANGED, canManageStaffSandbox, setStaffSandboxMode, staffRolesAtPractice, staffSandboxMode } from '../../utils/staffSandboxMode';
 import { useSaveScope } from '../../utils/saveOperation';
 
-export function StaffSandboxModeSetting({ roles, practitionerId, compact = false }: {
-    roles: PractitionerRole[]; practitionerId: string; compact?: boolean;
+export function StaffSandboxModeSetting({ roles, practitionerId }: {
+    roles: PractitionerRole[]; practitionerId: string;
 }) {
     const auth = useAuthServiceContext();
     const { updatePractitionerRole } = usePractitionerRoleServiceContext();
@@ -14,7 +14,7 @@ export function StaffSandboxModeSetting({ roles, practitionerId, compact = false
     const organizationId = auth.wpOrganization?.current?.id ?? '';
     const held = staffRolesAtPractice(roles, organizationId);
     const mode = staffSandboxMode(held);
-    const label = compact ? 'Practice with sample patients' : 'Sandbox Mode';
+    const access = mode.enabled ? 'Enabled' : 'Disabled';
     const mayEdit = !environment.inSandboxMode && canManageStaffSandbox(staffRolesAtPractice(auth.practitionerRoles, organizationId));
     const [pending, setPending] = useState(false);
     const [message, setMessage] = useState('');
@@ -41,22 +41,22 @@ export function StaffSandboxModeSetting({ roles, practitionerId, compact = false
             if (auth.currentUser?.fhir?.id === practitionerId) saved.forEach(role => auth.upsertCurrentUserPractitionerRole(role));
             window.dispatchEvent(new Event(SANDBOX_ACCESS_CHANGED));
             setMessage(answers.some(answer => answer.status === 'rejected')
-                ? 'Not every role was confirmed. Reload to check before trying again.' : compact ? 'Saved.' : 'Sandbox Mode saved.');
+                ? 'Not every role was confirmed. Reload to check before trying again.' : 'Sandbox Mode saved.');
         } catch {
             if (operation.belongs()) setMessage('The change could not be confirmed. Reload to check before trying again.');
         } finally { if (operation.belongs()) setPending(false); operation.retire(); }
     };
     if (!organizationId || !held.length) return null;
-    return <div role="presentation" className={compact ? 'text-sm' : 'ak-card space-y-2'} onClick={event => event.stopPropagation()}
+    return <div role="presentation" className="ak-card space-y-2" onClick={event => event.stopPropagation()}
         onKeyDown={event => event.stopPropagation()}>
-        <span>{label}: </span>
+        <span>Sandbox Mode: </span>
         {mayEdit && !mode.locked ? <button type="button" role="switch" aria-checked={mode.enabled}
-            aria-label={label} disabled={pending} onClick={() => void change()} className="btn btn-blue-ghost">
-            {pending ? 'Saving…' : mode.enabled ? 'Enabled' : 'Disabled'}
-        </button> : <strong>{mode.enabled ? 'Enabled' : 'Disabled'}</strong>}
-        {!compact && <p className="ak-field-help">Sandbox Mode: lets this person practice with made-up patients.</p>}
+            aria-label="Sandbox Mode" disabled={pending} onClick={() => void change()} className="btn btn-blue-ghost">
+            {pending ? 'Saving…' : access}
+        </button> : <strong>{access}</strong>}
+        <p className="ak-field-help">Sandbox Mode: lets this person practice with made-up patients.</p>
         {mode.reason && <p className="ak-field-help">{mode.reason}</p>}
-        {environment.inSandboxMode && mayEdit === false && !compact && <p className="ak-field-help">Change this on the live practice staff page.</p>}
+        {environment.inSandboxMode && <p className="ak-field-help">Change this on the live practice staff page.</p>}
         {message && <p role="status" className="ak-field-help">{message}</p>}
     </div>;
 }

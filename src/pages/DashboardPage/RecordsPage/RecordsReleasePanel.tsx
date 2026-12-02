@@ -127,8 +127,8 @@ const Part2OriginNote = ({ packet }: { packet: string }) => {
         <p>Some records need their source or program status checked before they can be shared.</p>
       ) : (
         <>
-          <p>This practice has not said whether it runs a Part 2 substance use program, so nothing made here can be released yet.</p>
-          <p>Once it says it does not run one, the records it made here can be released.</p>
+          <p>This practice still needs to record its Part 2 program status.</p>
+          <p>Akashic uses the status for new records. Older records keep their existing sharing limits.</p>
           {holdsAdmin
             ? <Button className="btn btn-blue-ghost" onClick={openSetting}>Set Part 2 program status</Button>
             : <p>An administrator sets this in Practice account, under Part 2 program status.</p>}

@@ -5,6 +5,7 @@ import { ChevronDown, Loader2, X } from "lucide-react"
 
 import { cn } from "../../lib/utils"
 import { Z_POPOVER_CLASS } from "../../lib/stackingLayers"
+import { minimumSearchHint } from "../../utils/searchQuery"
 import { Input } from "./input"
 
 /**
@@ -54,9 +55,13 @@ export interface ComboboxControlProps {
   isLoading?: boolean
   /** What an empty list says. `null` says nothing: a search that was refused is not an empty one. */
   emptyMessage?: string | null
+  /** The remote lookup's minimum query length, when it has one. */
+  minSearchLength?: number
   /** Filter the options by what was typed. Off when the options are already a server's answer to that text: a
    * phone or an alias it matched need not appear in the label. */
   filterOptions?: boolean
+  /** Initial shortlist size. Typing still searches all options, and the current selection stays visible. */
+  unfilteredOptionLimit?: number
   placeholder?: string
   disabled?: boolean
   className?: string
@@ -84,7 +89,9 @@ function ComboboxControl({
   expandOnFocus = true,
   isLoading = false,
   emptyMessage = "No results found.",
+  minSearchLength = 0,
   filterOptions = true,
+  unfilteredOptionLimit,
   placeholder,
   disabled,
   className,
@@ -99,8 +106,11 @@ function ComboboxControl({
   const [isOpen, setIsOpen] = React.useState(false)
   const [activeIndex, setActiveIndex] = React.useState(-1)
   // `null` means "has not typed", so the field mirrors the selection. Any string is a live filter.
-  // This is what lets focus open the full list while the selected label is still on screen.
+  // Focus opens the unfiltered choices while the selected label is still on screen.
   const [typed, setTyped] = React.useState<string | null>(null)
+  const belowMinimum = (typed ?? "").trim().length < minSearchLength
+  const searching = isLoading && !belowMinimum
+  const resultMessage = belowMinimum ? minimumSearchHint(minSearchLength) : searching ? "Loading…" : emptyMessage
 
   const selectedOption = React.useMemo(
     () => (value == null ? undefined : options.find((option) => option.value === value)),
@@ -108,12 +118,18 @@ function ComboboxControl({
   )
 
   const visibleOptions = React.useMemo(() => {
-    if (!filterOptions || typed === null || typed === "") return options
+    if (belowMinimum) return []
+    if (!filterOptions) return options
+    if (typed) {
+      const needle = fold(typed)
+      return options.filter((option) => fold(option.label).includes(needle))
+    }
+    if (unfilteredOptionLimit === undefined) return options
 
-    const needle = fold(typed)
-
-    return options.filter((option) => fold(option.label).includes(needle))
-  }, [options, typed, filterOptions])
+    const shortlist = options.slice(0, unfilteredOptionLimit)
+    return selectedOption && !shortlist.includes(selectedOption) ? [...shortlist, selectedOption] : shortlist
+  }, [options, typed, belowMinimum, filterOptions, unfilteredOptionLimit, selectedOption])
+  const activeOption = visibleOptions[activeIndex]
 
   const inputValue = typed ?? selectedOption?.label ?? ""
 
@@ -137,7 +153,7 @@ function ComboboxControl({
   // Leaving a fixed list with text that names one option takes it, so "Chicago" is not silently dropped.
   // A search box (onFilterValueChange) is left alone: its options are results, not a closed list.
   const namedByTyped = () => {
-    if (!typed || onFilterValueChange) return undefined
+    if (!typed || belowMinimum || onFilterValueChange) return undefined
     const needle = fold(typed.trim())
     const exact = options.find((option) => !option.disabled && fold(option.label) === needle)
     const matches = visibleOptions.filter((option) => !option.disabled)
@@ -192,7 +208,7 @@ function ComboboxControl({
 
     if (event.key === "Home" && isOpen) {
       event.preventDefault()
-      setActiveIndex(0)
+      setActiveIndex(visibleOptions.length ? 0 : -1)
       return
     }
 
@@ -202,9 +218,9 @@ function ComboboxControl({
       return
     }
 
-    if (event.key === "Enter" && isOpen && activeIndex >= 0) {
+    if (event.key === "Enter" && isOpen && activeOption) {
       event.preventDefault()
-      select(visibleOptions[activeIndex])
+      select(activeOption)
       return
     }
 
@@ -224,8 +240,8 @@ function ComboboxControl({
   }
 
   // A search list with nothing typed has not been searched, so it opens only once there is something to say.
-  const showList = isOpen && !disabled && (visibleOptions.length > 0 || Boolean(typed) || Boolean(isLoading))
-  const activeOptionId = activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined
+  const showList = isOpen && !disabled && (visibleOptions.length > 0 || Boolean(typed) || searching || belowMinimum)
+  const activeOptionId = activeOption ? `${listId}-${activeIndex}` : undefined
 
   return (
     <div data-slot="combobox-control" className={cn("w-full", className)}>
@@ -272,9 +288,9 @@ function ComboboxControl({
             `pointer-events-none` here, clicking the chevron does nothing at all. The reset button
             takes its own events back. */}
         <div className="pointer-events-none absolute inset-y-0 right-2 flex items-center gap-1">
-          {isLoading && <Loader2 className="size-4 animate-spin text-ink-muted" />}
+          {searching && <Loader2 className="size-4 animate-spin text-ink-muted" />}
 
-          {allowReset && !isLoading && (selectedOption || inputValue) && (
+          {allowReset && !searching && (selectedOption || inputValue) && (
             <button
               type="button"
               // mousedown, not click: the input's blur would close the list first and the button
@@ -311,10 +327,10 @@ function ComboboxControl({
               Z_POPOVER_CLASS
             )}
           >
-            {visibleOptions.length === 0 && (isLoading || emptyMessage !== null) && (
+            {visibleOptions.length === 0 && resultMessage !== null && (
               // `presentation`, so the only children a listbox reports are real options.
               <li role="presentation" className="px-3 py-2 text-sm text-ink-muted">
-                {isLoading ? "Loading…" : emptyMessage}
+                <span role="status">{resultMessage}</span>
               </li>
             )}
 

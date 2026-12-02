@@ -29,7 +29,7 @@ import { useProofingReturn } from '../../hooks/useProofingReturn.tsx';
 // an authed fetch with no session would otherwise risk the provider auth-gate reload loop (see the
 // reference-app-provider-auth-gate memory).
 const VerifiedIdentityBadge = () => {
-    const { getProofingStatus } = useProofingServiceContext();
+    const { getProofingStatus, lastResult } = useProofingServiceContext();
     const { currentUser } = useAuthServiceContext();
     const [verified, setVerified] = useState(false);
 
@@ -59,7 +59,7 @@ const VerifiedIdentityBadge = () => {
         return () => {
             cancelled = true;
         };
-    }, [canBeProofed, getProofingStatus, reloadKey]);
+    }, [canBeProofed, getProofingStatus, reloadKey, lastResult]);
 
     if (!verified) {
         return null;

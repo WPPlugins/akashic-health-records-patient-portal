@@ -67,7 +67,9 @@ import {
 const ReceptionistBookAppointment = deferredView(() => import("../ReceptionistHomePage/ReceptionistBookAppointment.tsx"));
 import ReceptionistAppointmentDetailsDialog from '../ReceptionistHomePage/DeferredAppointmentDetailsDialog';
 import ReceptionistPatientQuickViewDialog from '../ReceptionistHomePage/ReceptionistPatientQuickViewDialog.tsx';
-import { holdBroadcastAppointment } from '../ReceptionistHomePage/receptionistAppointmentBroadcast.ts';
+import { isDeskOnlyAt } from '../../../utils/staffRoleCatalog';
+import { useAppointmentBroadcastOrder } from '../../../hooks/useAppointmentBroadcastOrder';
+import { applyAppointmentEvent, readDayEvent } from '../../../utils/liveDayEvents';
 import {
     getAppointmentPatientId,
     otherPatientTasks,
@@ -82,7 +84,9 @@ import {
     getReceptionistAppointmentStatus,
 } from '../ReceptionistHomePage/receptionistAppointmentStatus.ts';
 import { latestKnown } from '../../../hooks/useAppointmentEditBasis';
-import { newestById } from '../../../utils/writeThroughHold';
+import { newestById, overlayHeld, overlayWrites, reconcileAppointmentRows, rememberWrite, startSearch, WRITE_THROUGH_HOLD_MS, type WriteHold } from '../../../utils/writeThroughHold';
+import { isRetryableFailure } from '../../../utils/fetchFailureMessage';
+import { useListOwner } from '../../../hooks/useListOwner';
 import type { ReceptionistAppointmentStatus } from '../ReceptionistHomePage/receptionistAppointmentStatus.ts';
 import { treatmentAgreementRefusal } from '../../../utils/treatmentAgreementRefusal';
 // / D3 - the toolbar's count and its qualifier read ONE view. No local counting here.
@@ -101,6 +105,7 @@ import '../ReceptionistHomePage/ReceptionistHomePage.css';
 // only `__nextHasNoMarginBottom` is dropped, which means nothing outside WordPress.
 import { ToggleControl } from '../../../components/ui/toggle-control';
 import { appointmentSubjectLine } from '../../../utils/appointmentSubject';
+import { VIDEO_VISIT_LABEL } from '../../../utils/appointmentLocation';
 import { isAppointmentPlacement } from '../../../utils/appointmentPlacement';
 import { appointmentFollowUpLines, appointmentVersion, COMPANIONS_UNCONFIRMED } from '../../../utils/appointmentVersion';
 import { useAppointmentStatusHolds } from './useAppointmentStatusHolds';
@@ -170,12 +175,6 @@ const getSchedulePractitionerDisplay = (
 // patient, while the receptionist board and its dialog resolved NEITHER. One appointment therefore
 // named its practitioner here and read "Unknown Practitioner" one screen over.
 // Do not reintroduce a local copy. Same question same answer, everywhere.
-
-// WHAT THE VISIT IS FOR, from the one shared helper. This was a local copy that rendered the appointment
-// TYPE - which patient self-booking hardcodes to ROUTINE and never lets anybody change - in the slot a
-// reader scans for the service. The comment a few lines above is a warning written by whoever last paid
-// for three copies of one idea disagreeing; this is the next question, answered once.
-const getAppointmentTypeDisplay = (appointment: Appointment) => appointmentSubjectLine(appointment);
 
 const appointmentStatusMark = (key: string) => {
     if (['arrived-late', 'no-show', 'needs-checking'].includes(key)) return 'var(--danger)';
@@ -247,14 +246,17 @@ const getFullCalendarView = (
 
 const AppointmentsPage = () => {
     const navigate = useNavigate();
-    const { USER_ROLES, currentOrganization, currentUser, userRole } = useAuthServiceContext();
+    const { USER_ROLES, currentOrganization, currentUser, userRole, practitionerRoles, getCognitoGroup } = useAuthServiceContext();
     const location = useLocation();
     // The front desk's view of this page, as the receptionist deck draws it.
     const isDesk = userRole === USER_ROLES.RECEPTIONIST;
+    const opensDeskWorkspace = currentUser?.fhir?.resourceType === 'Practitioner' && Boolean(
+        currentOrganization?.id && isDeskOnlyAt(practitionerRoles ?? [], currentOrganization.id, getCognitoGroup),
+    );
     // Week columns at tablet width hold about one name; overlapping visits go side by side, not on top.
     const tabletOrNarrower = useIsTabletOrNarrower();
 
-    const { subscribe, unsubscribe } = useWebSocketServiceContext();
+    const { subscribe, unsubscribe, recoveryCount = 0 } = useWebSocketServiceContext();
     // - the calendar was the ONE availability caller still reading a block in the
     // organization's clock. `useFhirLocations` reads the shared LocationService list (5-minute cache, and
     // an early return on a hit), so this is the list every other staff surface already holds rather than
@@ -301,6 +303,9 @@ const AppointmentsPage = () => {
     const [practitionerRole, setPractitionerRole] = useState<PractitionerRole | null>(null);
     const [, setPractitionerId] = useState<string | undefined>();
     const [appointments, setAppointments] = useState<Appointment[]>([]);
+    const { owner, live } = useListOwner(currentOrganization?.id);
+    const ownBookings = useMemo<WriteHold<Appointment>>(() => new Map(), [owner]);
+    const acceptAppointmentBroadcast = useAppointmentBroadcastOrder(appointments, currentOrganization?.id);
     const [appointmentScheduleIds, setAppointmentScheduleIds] = useState<Record<string, string>>({});
     const [savedBlocks, setSavedBlocks] = useState<SavedBlockPins>({});
     const [showAvailability, setShowAvailability] = useState(true);
@@ -501,6 +506,8 @@ const AppointmentsPage = () => {
         }
 
         const requestId = ++loadAppointmentsRequestIdRef.current;
+        const started = startSearch();
+        const isCurrent = () => live(owner) && requestId === loadAppointmentsRequestIdRef.current;
         const targetSchedules = selectedSchedule
             ? [selectedSchedule]
             : schedulesList.filter((schedule) => Boolean(schedule.id));
@@ -513,9 +520,15 @@ const AppointmentsPage = () => {
             end: new Date(visibleRangeRef.current.end),
         };
         const { start, end } = requestedRange;
+        const belongs = (appointment: Appointment) => Boolean(appointment.id) && isAppointmentWithinRange(appointment, start, end);
+        // Slot queries are already scoped to the selection. Apply every schedule of that practitioner to the range read.
+        const selection = selectedSchedule
+            ? schedulesActorSelection((selectedSchedule.id ? schedulesForOptionKey.get(selectedSchedule.id) : undefined)
+                ?? [selectedSchedule])
+            : undefined;
 
         try {
-            const [results, { appointments: rangeAppointments, truncated }] = await Promise.all([
+            const [results, { appointments: searchedAppointments, truncated, cutoff }] = await Promise.all([
                 Promise.allSettled(
                     targetSchedules.map(async (schedule) => ({
                         schedule,
@@ -526,8 +539,23 @@ const AppointmentsPage = () => {
                         ),
                     })),
                 ),
-                fetchAllAppointmentsForOrgRange(start.toISOString(), end.toISOString()),
+                fetchAllAppointmentsForOrgRange(start.toISOString(), end.toISOString(), true),
             ]);
+            if (!isCurrent()) return;
+
+            const searched = newestById(searchedAppointments.filter(belongs));
+            const indexedById = new Map(searched.map(appointment => [appointment.id, appointment]));
+            let rangeAppointments = searched;
+            if (!cutoff) {
+                const now = Date.now();
+                // Another page can see a save before this list does. Only this list's raw answer settles its receipts.
+                const unindexedOwn = overlayWrites(ownBookings, searched, belongs, now, !truncated, started)
+                    .filter(appointment => !indexedById.has(appointment.id));
+                rangeAppointments = newestById([
+                    ...overlayHeld('Appointment', searched, belongs, now, !truncated, started),
+                    ...unindexedOwn,
+                ]);
+            }
 
             const nextAppointments = new Map<string, Appointment>();
             const nextAppointmentScheduleIds: Record<string, string> = {};
@@ -569,10 +597,7 @@ const AppointmentsPage = () => {
  the rest of this page's overlap logic already agrees with.
  */
             rangeAppointments.forEach((appointment) => {
-                if (!appointment.id || !isAppointmentWithinRange(appointment, start, end)) {
-                    return;
-                }
-                nextAppointments.set(appointment.id, appointment);
+                if (appointment.id) nextAppointments.set(appointment.id, appointment);
             });
 
             /*
@@ -607,33 +632,15 @@ const AppointmentsPage = () => {
                 );
             }
 
-            if (requestId !== loadAppointmentsRequestIdRef.current) {
-                return;
-            }
-
-            // targetSchedules narrows the SLOT queries; the org-wide appointment fetch beside it does not,
-            // so without this the practitioner filter changed its own label and nothing else. Read off
-            // selectedSchedule rather than practitionerRole because this callback deliberately does not
-            // depend on that object - see the note under its dependency list.
-            // EVERY schedule this person has, not just the one behind the option. The list merged them;
-            // matching on one hat would drop any appointment recorded against the other, and the screen
-            // would look exactly as correct as it does now.
-            const selection = selectedSchedule
-                ? schedulesActorSelection(
-                    (selectedSchedule.id ? schedulesForOptionKey.get(selectedSchedule.id) : undefined)
-                    ?? [selectedSchedule],
-                )
-                : undefined;
-
             const visibleAppointments = filterAppointmentsToPractitioner(
-                Array.from(nextAppointments.values()),
+                reconcileAppointmentRows(Array.from(nextAppointments.values()), belongs, cutoff),
                 selection,
             );
 
             setAppointments(visibleAppointments);
             setAppointmentsFailed(false);
             setAppointmentScheduleIds(nextAppointmentScheduleIds);
-            setSavedBlocks((current) => confirmedPins(current, (id) => ({ scheduleId: nextAppointmentScheduleIds[id], appointment: nextAppointments.get(id) })));
+            if (!cutoff) setSavedBlocks((current) => confirmedPins(current, (id) => ({ scheduleId: nextAppointmentScheduleIds[id], appointment: indexedById.get(id) })));
 
             if (selectedSchedule) {
                 setSlotEvents(
@@ -683,20 +690,26 @@ const AppointmentsPage = () => {
                 );
             }
         } catch (loadError) {
-            if (requestId !== loadAppointmentsRequestIdRef.current) {
-                return;
-            }
-
+            if (!isCurrent()) return;
             console.error('Failed to load appointments:', loadError);
-            // The previous range's rows are not this range's, so nothing is left standing in for them.
-            setAppointments([]);
+            const retryable = isRetryableFailure(loadError);
+            if (!retryable) ownBookings.clear();
+            const now = Date.now();
+            const saved = Array.from(ownBookings.values())
+                .filter(({ at, deleted, resource }) => !deleted && now - at <= WRITE_THROUGH_HOLD_MS && belongs(resource))
+                .map(({ resource }) => resource);
+            const confirmed = filterAppointmentsToPractitioner(reconcileAppointmentRows(saved, belongs), selection);
+            const confirmedById = new Map(confirmed.map(appointment => [appointment.id, appointment]));
+            // Keep only recent saves the current view was already allowed to show. The range count stays unknown.
+            setAppointments(current => current.flatMap(appointment => {
+                const latest = confirmedById.get(appointment.id);
+                return latest ? [latest] : [];
+            }));
             setSlotEvents([]);
             setAppointmentsFailed(true);
             setError('Could not load appointments. Try again.');
         } finally {
-            if (requestId === loadAppointmentsRequestIdRef.current) {
-                setLoading(false);
-            }
+            if (isCurrent()) setLoading(false);
         }
         // 📌 `getScheduleAvailabilityEvents`, `transformFromFhirPractitionerRole` and `practitionerRole`
         // are gone from here because availability is no longer computed in this fetch — it is derived
@@ -705,6 +718,9 @@ const AppointmentsPage = () => {
         fetchAllAppointmentsForOrgRange,
         fetchSlots,
         filterAndUnpackBundle,
+        live,
+        ownBookings,
+        owner,
         schedulesList,
         schedulesError,
         selectedSchedule,
@@ -717,10 +733,24 @@ const AppointmentsPage = () => {
         }
     }, [loadAppointments]);
 
+    const lastRecovery = useRef(recoveryCount);
     useEffect(() => {
-        const handleAppointmentEvent = (cloudEvent: unknown) => {
-            // A booking made elsewhere is not searchable for minutes, so hold the broadcast's copy first.
-            holdBroadcastAppointment(cloudEvent);
+        if (lastRecovery.current === recoveryCount) return;
+        lastRecovery.current = recoveryCount;
+        void loadAppointments();
+        void refreshSelectedPatientAppointments();
+    }, [loadAppointments, recoveryCount, refreshSelectedPatientAppointments]);
+
+    useEffect(() => {
+        const handleAppointmentEvent = (cloudEvent: { type?: string; data?: unknown }) => {
+            const event = readDayEvent(cloudEvent);
+            if (event?.kind === 'appointment') {
+                if (!acceptAppointmentBroadcast(event.resource, event.removed)) return;
+                if (event.removed) {
+                    if (event.resource.id) ownBookings.delete(event.resource.id);
+                    setAppointments((current) => applyAppointmentEvent(current, event.resource, true));
+                }
+            }
             void loadAppointments();
             void refreshSelectedPatientAppointments();
         };
@@ -734,7 +764,7 @@ const AppointmentsPage = () => {
             unsubscribe('com.akashichealthrecords.fhir.appointment.updated', handleAppointmentEvent);
             unsubscribe('com.akashichealthrecords.fhir.appointment.deleted', handleAppointmentEvent);
         };
-    }, [loadAppointments, refreshSelectedPatientAppointments, subscribe, unsubscribe]);
+    }, [acceptAppointmentBroadcast, loadAppointments, ownBookings, refreshSelectedPatientAppointments, subscribe, unsubscribe]);
 
     useEffect(() => {
         const calendarApi = calendarRef.current?.getApi();
@@ -895,7 +925,8 @@ const AppointmentsPage = () => {
             // `display || 'Unknown patient'`, so a row could name the patient only if the record
             // happened to carry a denormalised display. 19 of 27 carry none.
             const patientName = resolveAppointmentPatientLabel(appointment, patientNames);
-            const appointmentType = getAppointmentTypeDisplay(appointment);
+            const where = appointmentWhere(appointment, locationsList, isDesk);
+            const appointmentType = appointmentSubjectLine(appointment, { deskVideo: isDesk && where?.virtual });
             const statusDisplay = getAppointmentStatusDisplay(
                 appointment,
                 appointment.id ? visits.get(appointment.id)?.status : undefined,
@@ -916,7 +947,7 @@ const AppointmentsPage = () => {
                     appointmentStatusLabel: statusDisplay.label,
                     cancelledLast: Number(appointment.status === 'cancelled'),
                     scheduleId,
-                    where: appointmentWhere(appointment, locationsList, isDesk),
+                    where: isDesk && appointmentType === VIDEO_VISIT_LABEL && where?.virtual ? undefined : where,
                 },
                 classNames: [...((baseEvent.classNames as string[] | undefined) ?? []), `ahr-appt--${statusDisplay.key}`],
                 // A neutral block and a status-coloured mark, from the palette rather than fixed hues.
@@ -1104,22 +1135,27 @@ const AppointmentsPage = () => {
         selectInfo.view.calendar.unselect();
     };
 
-    const showCreatedAppointment = (created: Appointment) => {
-        if (!created.id || !visibleRangeRef.current) return;
+    const showCreatedAppointment = (created: Appointment, _practiceZone?: string, savedOn?: Schedule) => {
+        if (!created.id || !visibleRangeRef.current || !live(owner)) return;
         const { start, end } = visibleRangeRef.current;
+        const belongs = (appointment: Appointment) => isAppointmentWithinRange(appointment, start, end);
+        const [current] = reconcileAppointmentRows([created], belongs);
+        if (!current) return;
+        rememberWrite(ownBookings, current, Date.now());
+        if (savedOn) setSavedBlocks((previous) => pinSavedBlock(previous, created, savedOn));
         const selection = selectedSchedule
             ? schedulesActorSelection((selectedSchedule.id ? schedulesForOptionKey.get(selectedSchedule.id) : undefined) ?? [selectedSchedule])
             : undefined;
         // Show the admitted write answer before the refresh; the search can still omit this booking.
-        setAppointments((current) => filterAppointmentsToPractitioner(
-            newestById([...current, created]).filter((appointment) => isAppointmentWithinRange(appointment, start, end)),
+        setAppointments((previous) => filterAppointmentsToPractitioner(
+            newestById([...previous, current]).filter(belongs),
             selection,
         ));
         void loadAppointments();
     };
 
-    const handleAppointmentCreated = (appointment: Appointment) => {
-        showCreatedAppointment(appointment);
+    const handleAppointmentCreated = (appointment: Appointment, practiceZone?: string, savedOn?: Schedule) => {
+        showCreatedAppointment(appointment, practiceZone, savedOn);
         setShowAppointmentModal(false);
         setSelectedTimeRange(null);
         setSelectedAppointment(undefined);
@@ -1176,7 +1212,7 @@ const AppointmentsPage = () => {
         setShowAppointmentDetails(Boolean(selectedAppointment));
     };
 
-    const handleViewFullPatientProfile = () => {
+    const handleOpenPatient = () => {
         const patientId = quickViewPatient?.id || selectedPatientId;
 
         if (!patientId) {
@@ -1206,9 +1242,11 @@ const AppointmentsPage = () => {
     // One appointment's copy, published to the selection and the calendar without replacing a newer one either
     // already holds (a broadcast can install a later version before an older save or reload answers).
     const publishAppointment = useCallback((incoming: Appointment) => {
-        setSelectedAppointment((selected) => (selected && selected.id === incoming.id ? latestKnown(selected, incoming) : selected));
+        const [latest] = reconcileAppointmentRows([incoming], () => true);
+        if (!latest) return;
+        setSelectedAppointment((selected) => (selected && selected.id === latest.id ? latestKnown(selected, latest) : selected));
         setAppointments((currentAppointments) => currentAppointments.map((appointment) => (
-            appointment.id === incoming.id ? latestKnown(appointment, incoming) : appointment
+            appointment.id === latest.id ? latestKnown(appointment, latest) : appointment
         )));
     }, []);
 
@@ -1266,6 +1304,7 @@ const AppointmentsPage = () => {
             return;
         }
 
+        setAppointmentEditNotice(undefined);
         setAppointmentStatusUpdating(true);
         setRequestedAppointmentStatus({ appointmentId: selectedAppointment.id, status: nextStatus });
         setAppointmentStatusError(undefined);
@@ -1502,12 +1541,12 @@ const AppointmentsPage = () => {
                                             className="btn btn-blue"
                                         >
                                             <Plus />
-                                            Book Appointment
+                                            Book appointment
                                         </button>
                                     </DialogTrigger>
                                 )}
                                 <DialogContent className="ahr-desk-booking-dialog">
-                                    <DialogTitle className="sr-only">Book Appointment</DialogTitle>
+                                    <DialogTitle className="sr-only">Book appointment</DialogTitle>
                                     <DeskBookingDescription />
                                     <ReceptionistBookAppointment
                                         key={bookingPatient?.id ?? 'new'}
@@ -1746,7 +1785,7 @@ const AppointmentsPage = () => {
                 }}
             >
                 <DialogContent className="ahr-desk-booking-dialog">
-                    <DialogTitle className="sr-only">Book Appointment</DialogTitle>
+                    <DialogTitle className="sr-only">Book appointment</DialogTitle>
                     <DialogDescription className="sr-only">
                         Select a patient and visit service, then confirm the practitioner, date, and time.
                     </DialogDescription>
@@ -1827,7 +1866,7 @@ const AppointmentsPage = () => {
                     already says which; announcing "Edit Appointment" over a dialog headed
                     "Place Appointment" corrects the sighted reader and nobody else. */}
                 <DialogTitle className="sr-only">
-                    {isAppointmentPlacement(selectedAppointment) ? 'Place Appointment' : 'Edit Appointment'}
+                    {isAppointmentPlacement(selectedAppointment) ? 'Place appointment' : 'Edit appointment'}
                 </DialogTitle>
                         <DialogDescription className="sr-only">
                             Update the patient, practitioner, appointment type, date, time, status, and optional tasks.
@@ -1864,7 +1903,8 @@ const AppointmentsPage = () => {
                 error={quickViewPatientError}
                 onOpenChange={setShowPatientQuickView}
                 onBack={handleBackFromPatientQuickView}
-                onViewFullProfile={handleViewFullPatientProfile}
+                opensDeskWorkspace={opensDeskWorkspace}
+                onOpenPatient={handleOpenPatient}
             />
 
         </div>

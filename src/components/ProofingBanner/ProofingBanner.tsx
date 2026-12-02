@@ -32,14 +32,80 @@ import { relayServerFailure } from '../../utils/fetchFailureMessage';
 /** One key, named for what it means: the PROMPT is dismissed, not the verification. */
 const PROOFING_PROMPT_DISMISSED = 'akashic.proofing.promptDismissed';
 
-const ProofingBanner = () => {
-    const { getProofingStatus, startVerification } = useProofingServiceContext();
+const useVerificationStart = (startVerification: () => Promise<void>) => {
+    const [starting, setStarting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        const onPageShow = (event: PageTransitionEvent) => {
+            if (event.persisted) setStarting(false);
+        };
+        window.addEventListener('pageshow', onPageShow);
+        return () => window.removeEventListener('pageshow', onPageShow);
+    }, []);
+
+    const handleVerify = async () => {
+        setStarting(true);
+        setError(null);
+        try {
+            await startVerification();
+        } catch (err) {
+            console.error('Failed to start identity verification:', err);
+            setError(relayServerFailure(err, 'We could not open identity verification. Try again.'));
+        } finally {
+            setStarting(false);
+        }
+    };
+
+    return { starting, error, handleVerify };
+};
+
+export const CaregiverVerifyAction = () => {
+    const { getProofingStatus, startVerification, lastResult } = useProofingServiceContext();
+    const { starting, error, handleVerify } = useVerificationStart(startVerification);
+    const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+        let currentRead = 0;
+        const refresh = async () => {
+            const read = ++currentRead;
+            try {
+                const { status } = await getProofingStatus();
+                if (read === currentRead) setFailed(status === 'failed');
+            } catch {
+                if (read === currentRead) setFailed(false);
+            }
+        };
+        const onPageShow = (event: PageTransitionEvent) => {
+            if (event.persisted) void refresh();
+        };
+        setFailed(lastResult === 'failed');
+        if (!lastResult) void refresh();
+        window.addEventListener('pageshow', onPageShow);
+        return () => {
+            currentRead++;
+            window.removeEventListener('pageshow', onPageShow);
+        };
+    }, [getProofingStatus, lastResult]);
+
+    return (
+        <div>
+            {failed && <p className="ahr-family-note">Your identity check did not go through. Try again.</p>}
+            <Button type="button" size="sm" onClick={() => void handleVerify()} disabled={starting}>
+                {starting ? 'Verifying…' : 'Verify now'}
+            </Button>
+            {error && <p role="alert" className="text-destructive text-xs">{error}</p>}
+        </div>
+    );
+};
+
+const ProofingBanner = ({ selfCheck = false }: { selfCheck?: boolean }) => {
+    const { getProofingStatus, startVerification, lastResult } = useProofingServiceContext();
 
     // 'loading' is a local sentinel (not a ProofingStatusValue) so we render nothing during the
     // initial fetch instead of flashing the prompt before we know the real status.
     const [status, setStatus] = useState<'loading' | 'pending' | 'verified' | 'failed' | 'expired' | 'none'>('loading');
-    const [starting, setStarting] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const { starting, error, handleVerify } = useVerificationStart(startVerification);
 
     /**
      * THE WAY OUT OF A PROMPT THAT OTHERWISE HAS NONE.
@@ -98,23 +164,11 @@ const ProofingBanner = () => {
         };
     }, [getProofingStatus]);
 
-    useEffect(() => refresh(), [refresh]);
+    useEffect(() => refresh(), [refresh, lastResult]);
 
     // Refresh status on return from Stripe Identity (Task 6's hook detects the return marker
     // itself and no-ops otherwise).
     useProofingReturn(useCallback(() => setStatus('verified'), []));
-
-    const handleVerify = async () => {
-        setStarting(true);
-        setError(null);
-        try {
-            await startVerification(); // redirects the browser on success - no further state change needed
-        } catch (err) {
-            console.error('Failed to start identity verification:', err);
-            setError(relayServerFailure(err, 'Failed to start verification. Please try again.'));
-            setStarting(false);
-        }
-    };
 
     if (status === 'loading' || status === 'verified') {
         return null;
@@ -126,7 +180,7 @@ const ProofingBanner = () => {
             <p className="ak-field-help" data-testid="proofing-banner-quiet">
                 {status === 'pending' ? 'You have not finished verifying your identity.' : 'You can verify your identity here.'}{' '}
                 <button type="button" className="btn btn-blue-ghost-sm" onClick={() => void handleVerify()} disabled={starting}>
-                    {starting ? 'Redirecting…' : status === 'pending' ? 'Start again' : 'Verify now'}
+                    {starting ? 'Verifying…' : status === 'pending' ? 'Start again' : 'Verify now'}
                 </button>
                 {error && <span className="text-destructive text-xs block">{error}</span>}
             </p>
@@ -176,7 +230,7 @@ const ProofingBanner = () => {
                                 onClick={() => void handleVerify()}
                                 disabled={starting}
                             >
-                                {starting ? 'Redirecting…' : 'Start again'}
+                                {starting ? 'Verifying…' : 'Start again'}
                             </button>
                             {/* ⚖️ A SECOND CONTROL HERE IS NOT A CANCEL IN A MODAL - this is a card on a
                                 page, and the rule against a Cancel button governs dialogs. Without it the
@@ -203,9 +257,11 @@ const ProofingBanner = () => {
                                         that is the whole of the consequence. Nothing is withdrawn and
                                         nothing expires, so the copy says neither. */}
                                     <AlertDialogDescription>
-                                        Until you finish verifying who you are, full caregiver access that is waiting on
-                                        this check stays view-only. Anything else they allowed, such as messages or
-                                        bills, still works, and nobody loses anything they have already given you.
+                                        {selfCheck ? 'Your identity check will stay unfinished.' : <>
+                                            Until you finish verifying who you are, full caregiver access that is waiting on
+                                            this check stays view-only. Anything else they allowed, such as messages or
+                                            bills, still works, and nobody loses anything they have already given you.
+                                        </>}
                                         <br />
                                         <br />
                                         A short link to verify stays on this page, so you can start any time.
@@ -234,12 +290,15 @@ const ProofingBanner = () => {
             </CardHeader>
             <CardContent className="px-2">
                 <CardDescription className="space-y-2">
+                    {status === 'failed' && <p>Your identity check did not go through. Try again.</p>}
                     <p>
-                        If someone has given you full caregiver access, verify your identity to
-                        turn it on. Full access lets you act on their record, so we confirm who you are first.
+                        {selfCheck ? 'Verify your identity to confirm who you are.' : <>
+                            If someone has given you full caregiver access, verify your identity to
+                            turn it on. Full access lets you act on their record, so we confirm who you are first.
+                        </>}
                     </p>
                     <Button size="sm" onClick={() => void handleVerify()} disabled={starting}>
-                        {starting ? 'Redirecting…' : 'Verify now'}
+                        {starting ? 'Verifying…' : 'Verify now'}
                     </Button>
                     {error && <p className="text-destructive text-xs">{error}</p>}
                 </CardDescription>

@@ -208,7 +208,7 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
     };
 
     const convertLoincQToItem = (loincItem: LoincItem) => {
-        const { code, text, answerList, units, datatype } = loincItem;
+        const { code, text, display, answerList, units, datatype } = loincItem;
 
         const item: any = {
             linkId: uuidv4(),
@@ -216,7 +216,7 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                 {
                     code,
                     system: 'http://loinc.org',
-                    display: text
+                    display: display || text
                 }
             ],
             text: text || '',
@@ -293,7 +293,9 @@ const LoincSearch: React.FC<LoincSearchProps> = ({ label, type = 'question', onS
                 <CardBody style={{ maxHeight: 'calc(100% - 73px)', overflowY: 'auto' }}>
                     {status === 'unavailable' ? (
                         <Flex direction="column" justify="center" align="center" gap={2} style={{ padding: '16px 0' }} role="alert">
-                            <Text>The LOINC catalogue could not be reached, so nothing was found or added. Your form is unchanged.</Text>
+                            <Text>{type === 'questionnaire'
+                                ? 'Could not load questionnaire templates.'
+                                : 'Question library search failed. Your form is unchanged.'}</Text>
                             <button type="button" className="btn btn-blue-ghost" onClick={retrySearch}>Search again</button>
                         </Flex>
                     ) : searchTerm.trim().length >= MIN_TERM ? (

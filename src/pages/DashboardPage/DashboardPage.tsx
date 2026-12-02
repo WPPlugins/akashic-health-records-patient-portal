@@ -4,14 +4,15 @@ import { assetUrl } from '../../utils/assetUrl';
 import { Spinner } from "../../components/ui/spinner";
 import { CustomSelectControl } from "../../components/ui/custom-select-control";
 import type { CustomSelectOption } from "../../components/ui/custom-select-control";
-import { useNavigate, useLocation, Link } from "react-router-dom";
+import { useNavigate, useLocation, Link, type Location as RouteLocation } from "react-router-dom";
+import { useNavigateFromCurrentRoute } from "../../hooks/useNavigateFromCurrentRoute";
 import { MyVisitInvitations } from "../../components/VisitInvitation/MyVisitInvitations.tsx";
 import DuplicateMatchPrompt from "../../components/dashboard/DuplicateMatchPrompt.tsx";
 import { patientAccountLabel } from "../../utils/patientAccountLabel";
 import PracticeInvitationNotice from "../../components/PracticeInvitationNotice/PracticeInvitationNotice.tsx";
 import ClinicianInvitationNotice from "../../components/ClinicianInvitationNotice/ClinicianInvitationNotice.tsx";
 import { LogOutConfirmation } from "../../components/LogOutConfirmation/LogOutConfirmation.tsx";
-import { MY_PROFILE_PATH, PATIENT_PROFILE_GROUP_LABEL, PatientNavProvider, type SidebarMenuItem } from "./patientNav.tsx";
+import { MY_PROFILE_PATH, PATIENT_PROFILE_GROUP_LABEL, PatientNavProvider, patientNavAllowsAge, type SidebarMenuItem } from "./patientNav.tsx";
 import {
   FAMILY_HISTORY_PATH,
   PATIENT_RECORD_GROUP_IDS,
@@ -61,7 +62,7 @@ import ActingAsBanner from "../../components/ActAs/ActingAsBanner.tsx";
 import OutstandingAgreements from "../../components/OrgAgreements/OutstandingAgreements.tsx";
 import { useHelpsSomeoneOnOrglessHost } from "../../hooks/useHelpsSomeoneOnOrglessHost";
 import { useCurrentBillingAccess } from "../../hooks/useCurrentBillingAccess";
-import { familyOpensOnOrglessPortal, ownBillsOpenOnOrglessPortal, shownOnOrglessPortal } from "../../utils/orglessPortalNav";
+import { familyOpensOnOrglessPortal, ownPatientDoorsOpenOnOrglessPortal, shownOnOrglessPortal } from "../../utils/orglessPortalNav";
 import RelatedPersonInvitationNotice from "../../components/RelatedPersonInvitationNotice/RelatedPersonInvitationNotice.tsx";
 import CollaborationTeamInvitationNotice from "../../components/CollaborationTeamInvitationNotice/CollaborationTeamInvitationNotice.tsx";
 import {
@@ -70,13 +71,16 @@ import {
   useFhirFormSubmissionBroadcast,
   useFhirRecordBroadcasts,
 } from "../../hooks";
-import { useOverviewMessageFeed } from "../../hooks/useOverviewMessageFeed";
+import { OverviewMessageFeedContext, useOverviewMessageFeed } from "../../hooks/useOverviewMessageFeed";
+import { useReleaseTodayReadsAfterPaint, useTodayQueueStartup } from "../../hooks/useTodayQueueStartup";
 import { useStaffMessagesBadge } from "../../hooks/useStaffMessagesBadge";
 import { usePatientInboxUnread } from "../../components/PatientInbox/patientInboxContext";
+import { usePatientMayMessagePractice } from "../../services/CommunicationService";
 import { useFormSubmissionNotificationContext } from "../../services/FormSubmissionNotificationService.tsx";
 import { useCapabilityServiceContext } from "../../services/CapabilityService.tsx";
 import { useBillingClaimsNavigation } from "./BillingPage/useBillingClaimsAccess";
 import { billingInsuranceLink, useBillingInsuranceAccess } from "./BillingPage/useBillingInsuranceAccess";
+import { billingPricingLabel, billingPricingPath, billingPricingTitle, billingSettingsLabel, billingSettingsPath } from "./BillingPage/billingPricingNav";
 import { useInsuranceBillingSettingsAccess } from "./BillingPage/useInsuranceBillingSettingsAccess";
 import { useInsuranceClearinghouseAccess } from "./BillingPage/useInsuranceClearinghouseAccess";
 import { usePayerEnrollmentOrganization } from "./BillingPage/usePayerEnrollmentOrganization";
@@ -153,6 +157,7 @@ import {
   BreadcrumbPage,
 } from "../../components/ui/breadcrumb.tsx";
 import { getFhirPhotoUrl } from "../../utils/fhirPhoto.ts";
+import { usePhotoUrl } from "../../hooks/usePhotoUrl";
 import {
   type StaffWorkspace,
   getWorkspaceDisplay,
@@ -169,18 +174,6 @@ import { useActAs } from "../../hooks/useActAs";
 import { Avatar, AvatarFallback, AvatarImage } from "../../components/ui/avatar";
 import { initialsOf } from "../../components/ui/org-badge";
 import { isOpaqueSegment } from "../../utils/opaqueSegment";
-
-// Nav ids gated to 18+ ( adolescent confidentiality, Spencer 2026-07-31).
-//
-// "collaboration-teams" is OUR cross-practice surface (/dashboard/collaboration-teams). It is deliberately
-// NOT the clinical FHIR CareTeam display at /dashboard/patient/care-provision/care-teams - a different
-// concept that stays visible, since a minor's care team is ordinary clinical information.
-// Both used to be called `care-teams`, and this set is exactly why that mattered: it hides items BY
-// ID, so the collision meant one string standing for two things in a security-relevant filter.
-// Spencer, 2026-08-13: the name `care-teams` belongs to a true FHIR CareTeam and nothing else.
-const ADOLESCENT_18_PLUS_NAV_IDS = new Set(["messages", "collaboration-teams"]);
-
-
 
 // A stable identity, so the staff-side provider value does not change on every render.
 const EMPTY_PATIENT_NAV: SidebarMenuItem[] = [];
@@ -250,7 +243,7 @@ const PATIENT_CRUMB_LABELS: Record<string, string> = {
   [MY_PROFILE_PATH]: PATIENT_PROFILE_GROUP_LABEL,
 };
 
-const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
+const getBreadcrumbConfig = (search: string): Record<string, BreadcrumbConfigItem> => {
   return {
     "/dashboard/home": { label: "Home", parent: "/dashboard" },
     "/dashboard/home/task/:id": { label: "Task Details", parent: "/dashboard/home" },
@@ -306,7 +299,7 @@ const getBreadcrumbConfig = (): Record<string, BreadcrumbConfigItem> => {
     "/dashboard/billing/invoices": { label: "Invoices", parent: "/dashboard" },
     "/dashboard/billing/claims": { label: "Claims", parent: "/dashboard" },
     [billingInsuranceLink.to]: { label: billingInsuranceLink.label, parent: "/dashboard" },
-    "/dashboard/billing/pricing": { label: "Pricing options", parent: "/dashboard" },
+    [billingPricingPath]: { label: billingPricingTitle(search), parent: "/dashboard" },
     "/dashboard/billing/payments": { label: "Payments setup", parent: "/dashboard" },
     "/dashboard/billing/export": { label: "Export", parent: "/dashboard" },
     "/dashboard/bench": { label: "Bench", parent: "/dashboard" },
@@ -449,9 +442,16 @@ const DashboardPage = () => {
   // The sidebar's rows are built from data with an onClick, so there is no JSX for a dialog trigger
   // to wrap. The row asks; the dialog is rendered once beside the nav and driven from here.
   const [logOutConfirmOpen, setLogOutConfirmOpen] = useState(false);
-  const [imageUrl, setImageUrl] = useState<string>("");
-  // Without a photo of their own the person gets their initials, as the deck draws them, not a stock picture.
-  const hasOwnPhoto = Boolean(currentUser?.fhir?.photo?.[0]);
+  const ownPhoto = actingAs ? undefined : currentUser?.fhir?.photo?.[0];
+  const signedInPatientId = currentUser?.fhir?.resourceType === "Patient" ? currentUser.fhir.id : undefined;
+  const { url: patientPhotoUrl } = usePhotoUrl(
+    signedInPatientId ? ownPhoto : undefined,
+    "patient",
+    signedInPatientId ? `Patient/${signedInPatientId}` : undefined,
+  );
+  const resolvedPhoto = signedInPatientId ? patientPhotoUrl : getFhirPhotoUrl(ownPhoto);
+  const imageUrl = ownPhoto && (!signedInPatientId || resolvedPhoto !== getFhirPhotoUrl(null, "patient"))
+    ? resolvedPhoto : undefined;
   const [expandedNavIds, setExpandedNavIds] = useState<string[]>([]);
   const [isWorkspaceHelpOpen, setIsWorkspaceHelpOpen] = useState<boolean>(false);
   const [isNavCollapsed, setIsNavCollapsed] = useState<boolean>(() => {
@@ -498,16 +498,21 @@ const DashboardPage = () => {
 
   const navigate = useNavigate();
   const location = useLocation();
+  const navigateFromCurrentRoute = useNavigateFromCurrentRoute();
+  const { defer: deferTodayReads } = useTodayQueueStartup();
+  const linkedCaregiverInvitation = location.pathname === "/dashboard/related-persons"
+    ? new URLSearchParams(location.search).get("invitation") ?? undefined : undefined;
 
   // The header's and the Inbox tab's number, team messages included.
   const patientUnreadMessages = usePatientInboxUnread();
+  const canMessagePractice = usePatientMayMessagePractice();
   // A signed-in 12-17 patient has no messaging (18+) and the server refuses the read, so it is not
   // loaded for them, and a refusal the product decided on is never shown as a system error.
   const adolescentSelf = isAdolescentSelf(currentUser);
   const {
     error: communicationError,
     clearError: clearCommunicationError,
-  } = useCommunicationManager({ autoLoad: !adolescentSelf });
+  } = useCommunicationManager({ autoLoad: !adolescentSelf && !deferTodayReads });
 
   /**
    * WHAT AWAITS A REPLY: the overview's "Waiting on you" number, and the practitioner's badge.
@@ -529,7 +534,8 @@ const DashboardPage = () => {
    * would agree with the overview most of the time and disagree exactly when somebody acted. That is
    * the same defect in a form that is harder to notice.
    */
-  const { awaitingReplyCount: staffAwaitingReply, teamReadsIncomplete: staffAwaitingIncomplete } = useOverviewMessageFeed();
+  const overviewMessageFeed = useOverviewMessageFeed({ enabled: !deferTodayReads });
+  const { awaitingReplyCount: staffAwaitingReply, teamReadsIncomplete: staffAwaitingIncomplete } = overviewMessageFeed;
 
   useFhirCommunicationBroadcast();
 
@@ -596,13 +602,9 @@ const DashboardPage = () => {
   // reply, and opening the inbox answers none of it.
   const isOnFormSubmissionsPage = isRouteMatch(location.pathname, "/dashboard/form-submissions", "prefix");
 
-  useEffect(() => {
-    const newImageUrl = getFhirPhotoUrl(currentUser?.fhir?.photo?.[0]);
-    setImageUrl(newImageUrl);
-  }, [currentUser?.fhir?.photo?.[0]]);
 
   const generateBreadcrumbItems = () => {
-    const breadcrumbConfig = getBreadcrumbConfig();
+    const breadcrumbConfig = getBreadcrumbConfig(location.search);
     const currentPath = location.pathname;
     const items: Array<{ path: string; label: string; isCurrent: boolean }> = [];
 
@@ -908,24 +910,33 @@ const DashboardPage = () => {
  * no-grant case. The defect was that a LEGITIMATE destination reached it, and waiting one render is
  * what stops that.
  */
-  const [pendingWorkspaceLanding, setPendingWorkspaceLanding] = useState<StaffWorkspace | null>(null);
+  const [pendingWorkspaceLanding, setPendingWorkspaceLanding] = useState<{
+    workspace: StaffWorkspace;
+    signInLocation?: RouteLocation;
+  } | null>(null);
 
   const selectWorkingWorkspace = (workspace: StaffWorkspace) => {
     activateWorkspace(workspace);
     setExpandedNavIds([]);
     setShowWorkspaceSelector(false);
-    setPendingWorkspaceLanding(workspace);
+    setPendingWorkspaceLanding({ workspace });
   };
 
   useEffect(() => {
     if (!pendingWorkspaceLanding) return;
+    const { workspace, signInLocation } = pendingWorkspaceLanding;
+    if (signInLocation && signInLocation !== location) {
+      setPendingWorkspaceLanding(null);
+      return;
+    }
     // Until the permission service reports the new workspace, its guards would still refuse the
     // destination. Nothing is navigated in the meantime, so the current screen simply stays put.
-    if (activeWorkspace !== pendingWorkspaceLanding) return;
+    if (activeWorkspace !== workspace) return;
 
-    navigate(getDefaultDashboardPath(pendingWorkspaceLanding), { replace: true });
+    const go = signInLocation ? navigateFromCurrentRoute : navigate;
+    go(getDefaultDashboardPath(workspace), { replace: true });
     setPendingWorkspaceLanding(null);
-  }, [pendingWorkspaceLanding, activeWorkspace, navigate]);
+  }, [pendingWorkspaceLanding, activeWorkspace, location, navigate, navigateFromCurrentRoute]);
 
   /**
    * AND THE SAME LANDING, ONCE, FOR SOMEBODY WHO HAS ONLY ONE WORKSPACE TO BE IN.
@@ -1010,8 +1021,8 @@ const DashboardPage = () => {
 
     if (getDefaultDashboardPath(onlyWorkspace) === location.pathname) return;
 
-    setPendingWorkspaceLanding(onlyWorkspace);
-  }, [availableWorkspaces, activeWorkspace, location.pathname]);
+    setPendingWorkspaceLanding({ workspace: onlyWorkspace, signInLocation: location });
+  }, [availableWorkspaces, activeWorkspace, location]);
 
   // A founder's first sign-in lands on the practice dashboard, carried through sign-up and sign-in.
   useFounderLanding(currentOrganization, () => {
@@ -1133,7 +1144,7 @@ const DashboardPage = () => {
     () => ([
       {
         id: "overview",
-        label: "Overview",
+        label: "Home",
         icon: <LayoutTemplate className="size-5" />,
         to: "/dashboard/home",
         activeMatch: "exact",
@@ -1182,6 +1193,7 @@ const DashboardPage = () => {
         to: "/dashboard/patient",
         onClick: () => navigate("/dashboard/patient"),
         activePaths: ["/dashboard/patient"],
+        exceptPaths: ["/dashboard/patient/tasks", "/dashboard/patient/medications", "/dashboard/patient/care-provision"],
         /* THE RECORD IS ONE ROW. The approved navigation deck, 2026-08-28: *"The record is ONE ROW:
            the stream, its facets and the Now lens."* Its 33 destinations were children here; they are
            now reached from inside the record itself, which already renders them as "Browse your
@@ -1235,6 +1247,7 @@ const DashboardPage = () => {
         // The plans page owns the bare route; the goals leaf below sits under it, so this must not
         // claim the goals path as its own or both rows light at once.
         activePaths: ["/dashboard/patient/care-provision"],
+        exceptPaths: ["/dashboard/patient/care-provision/goals"],
         onClick: () => navigate("/dashboard/patient/care-provision"),
       },
       {
@@ -1326,6 +1339,14 @@ const DashboardPage = () => {
         children: [
           profileDestination,
           {
+            id: "settings",
+            label: "Settings",
+            icon: <Settings className="size-5" />,
+            to: "/dashboard/settings",
+            activeMatch: "prefix",
+            onClick: () => navigate("/dashboard/settings"),
+          },
+          {
             id: "family-history",
             label: PATIENT_PAGE_LABELS["family-history"],
             icon: <UsersRound className="size-5" />,
@@ -1349,19 +1370,11 @@ const DashboardPage = () => {
             activeMatch: "prefix",
             onClick: () => navigate("/dashboard/my-records/connections"),
           },
-          {
-            id: "settings",
-            label: "Settings",
-            icon: <Settings className="size-5" />,
-            to: "/dashboard/settings",
-            activeMatch: "prefix",
-            onClick: () => navigate("/dashboard/settings"),
-          },
         ],
       } : { ...profileDestination, id: "profile" },
       {
         id: "logout",
-        label: "Sign Out",
+        label: actingAs ? "Sign out of your account" : "Sign Out",
         icon: <CircleArrowOutDownLeft className="size-5" />,
         to: "#",
         activeMatch: "exact",
@@ -1369,14 +1382,15 @@ const DashboardPage = () => {
         isLogout: true,
       },
     ] satisfies SidebarMenuItem[])
-      .filter((item) => !hide18PlusFeatures || !ADOLESCENT_18_PLUS_NAV_IDS.has(item.id))
+      .filter((item) => patientNavAllowsAge(item.id, hide18PlusFeatures))
+      .filter((item) => item.id !== "messages" || canMessagePractice)
       .filter((item) => !isOrglessPatientsHost() || shownOnOrglessPortal(
         item.id, familyOpensOnOrglessPortal(userRole === USER_ROLES.PATIENT, helpsSomeone),
-        ownBillsOpenOnOrglessPortal(userRole === USER_ROLES.PATIENT, !!actingAs), { sharedBills, delegatedAppointments },
+        ownPatientDoorsOpenOnOrglessPortal(userRole === USER_ROLES.PATIENT, !!actingAs), { sharedBills, delegatedAppointments },
       ))
       .filter((item) => !actingAs?.scope || SCOPED_SWITCH_IN[actingAs.scope].navIds.has(item.id))
       .sort(byPatientNavOrder),
-    [navigate, patientUnreadMessages, isOnMessagesPage, userRole, USER_ROLES, hide18PlusFeatures, actingAs, helpsSomeone, profileDestination, sharedBills, delegatedAppointments],
+    [navigate, patientUnreadMessages, isOnMessagesPage, userRole, USER_ROLES, hide18PlusFeatures, actingAs, helpsSomeone, profileDestination, sharedBills, delegatedAppointments, canMessagePractice],
   );
 
   const adminMenuItems = useMemo<SidebarMenuItem[]>(() => {
@@ -1427,6 +1441,7 @@ const DashboardPage = () => {
           unreadCount: staffMessagesUnread,
           showUnread: staffMessagesUnread > 0 || Boolean(staffAwaitingIncomplete),
           unreadIncomplete: staffAwaitingIncomplete,
+          countKind: activeUserRole === USER_ROLES.PRACTITIONER ? "awaiting-reply" : undefined,
         },
       );
 
@@ -1823,11 +1838,11 @@ const DashboardPage = () => {
     if (showBillingSettings) {
       items.push({
         id: "admin-billing-settings",
-        label: "Billing settings",
+        label: billingSettingsLabel,
         icon: <Receipt className="size-5" />,
-        to: "/dashboard/billing/pricing?tab=settings",
+        to: billingSettingsPath,
         activeMatch: "prefix",
-        onClick: () => navigate("/dashboard/billing/pricing?tab=settings"),
+        onClick: () => navigate(billingSettingsPath),
       });
     }
 
@@ -1858,11 +1873,11 @@ const DashboardPage = () => {
       }
       items.push({
         id: "billing-pricing",
-        label: "Pricing options",
+        label: billingPricingLabel,
         icon: <Tags className="size-5" />,
-        to: "/dashboard/billing/pricing",
+        to: billingPricingPath,
         activeMatch: "prefix",
-        onClick: () => navigate("/dashboard/billing/pricing"),
+        onClick: () => navigate(billingPricingPath),
       });
       // scope item 3 - PAYMENTS SETUP LIVES IN BILLING, moved from Platform Manager.
       // `roles/billing/billing-workspace-design.md`. The practice's Stripe connection is the thing
@@ -2146,6 +2161,7 @@ const DashboardPage = () => {
     navigate,
     patientUnreadMessages,
     staffMessagesUnread,
+    staffAwaitingIncomplete,
     newFormSubmissionsCount,
     isOnFormSubmissionsPage,
     activeUserRole,
@@ -2165,6 +2181,7 @@ const DashboardPage = () => {
   ]);
 
   const { gate: closureGate, isOwner: closedOwner, retry: retryClosure } = useClosureGateDetail(isStaffExperience() ? currentOrganization : undefined);
+  useReleaseTodayReadsAfterPaint(closureGate === "closed" || closureGate === "unconfirmed");
   const closedToStaff = closureGate !== "open";
   const { entry: msaOwnerEntry, retry: retryMsaOwnerEntry } = useMsaOwnerEntry(isStaffExperience() && closureGate === "open");
   // A practice with no owner yet has its staff reads refused by the owner gate, which is expected, not a system error.
@@ -2228,7 +2245,7 @@ const DashboardPage = () => {
   const actingName = actingAs ? actingAs.subjectName?.trim() || "the person you help" : "";
   const navMe = actingAs
     ? { name: actingName, photo: undefined, ownBadge: false, label: "View profile", aria: `View the profile of ${actingName}` }
-    : { name: getUserDisplayName(), photo: hasOwnPhoto ? imageUrl : undefined, ownBadge: true, label: "Edit Profile", aria: "View your profile" };
+    : { name: getUserDisplayName(), photo: imageUrl, ownBadge: true, label: "Edit Profile", aria: "View your profile" };
 
   const hasActiveDescendant = (item: SidebarMenuItem): boolean => {
     if (!item.children?.length) return false;
@@ -2255,10 +2272,13 @@ const DashboardPage = () => {
       unreadCount,
       showUnread,
       unreadIncomplete,
+      countKind,
       isLogout,
       children,
     } = item;
-    const count = showUnread ? navCount(unreadCount ?? 0, unreadIncomplete ?? false) : null;
+    const count = showUnread ? navCount(unreadCount ?? 0, unreadIncomplete ?? false, countKind) : null;
+    const replyLabel = count?.visibleLabel;
+    const buttonLabel = replyLabel && count ? `${label}, ${count.label}` : label;
 
     const hasChildren = !!children?.length;
     const isExpandedGroup = expandedNavIds.includes(id);
@@ -2325,17 +2345,22 @@ const DashboardPage = () => {
           // because assistive technology will announce it.
           aria-expanded={hasChildren ? isExpandedGroup : undefined}
           aria-controls={hasChildren && isExpandedGroup ? `nav-group-${depth}-${id}` : undefined}
-          title={navCollapsed ? label : undefined}
+          title={navCollapsed || replyLabel ? buttonLabel : undefined}
+          aria-label={replyLabel ? buttonLabel : undefined}
           data-nav-button={id}
         >
           {depth > 0 && !patientNavSkin ? null : icon}
-          {!navCollapsed && <span className="flex-1 text-left">{label}</span>}
-          {/* A rail total is the plain amber numeral at the row's right (.ak-nav-count), not a disc. */}
-          {!navCollapsed && count ? (
+          {!navCollapsed && (
+            <span className="flex-1 text-left">
+              {label}
+              {replyLabel && <span className="block whitespace-normal text-xs">{replyLabel}</span>}
+            </span>
+          )}
+          {!navCollapsed && count && !replyLabel ? (
             <span className="ak-nav-count" title={count.label}>{count.text}</span>
           ) : null}
           {hasChildren && !navCollapsed && (
-            <ChevronRight className={`w-4 h-4 transition-transform ${isExpandedGroup ? "rotate-90" : ""}`} />
+            <ChevronRight aria-hidden="true" className={`transition-transform ${id === "organization" || id === "staff" ? "h-5 w-5 shrink-0 text-foreground" : "h-4 w-4"} ${isExpandedGroup ? "rotate-90" : ""}`} />
           )}
         </Button>
 
@@ -2462,7 +2487,7 @@ const DashboardPage = () => {
               ? `fixed inset-y-0 left-0 z-[60] h-[100dvh] w-[min(20rem,88vw)] overflow-y-auto bg-card border-r border-border transition-[transform,visibility] duration-300 ${
                   isExpanded ? "translate-x-0 visible" : "-translate-x-full invisible"
                 }`
-              : `self-start h-auto min-h-full ${navCollapsed ? "w-[64px]" : "w-[260px]"} bg-card border-r border-border transition-[width] duration-300`)
+              : `self-stretch shrink-0 ${navCollapsed ? "w-[64px]" : "w-[260px]"} bg-card border-r border-border transition-[width] duration-300`)
           }
       >
         <div className="border-b">
@@ -2760,7 +2785,10 @@ const DashboardPage = () => {
              It self-gates on `actingAs` internally rather than here: the invitation is addressed to your
             OWN account and cannot be answered at all while you are acting as somebody else, so it returns
             before its fetch rather than hiding a list read as the wrong person. */}
-        {activeUserRole === USER_ROLES.PATIENT && <RelatedPersonInvitationNotice />}
+        {activeUserRole === USER_ROLES.PATIENT && <RelatedPersonInvitationNotice
+          key={linkedCaregiverInvitation ?? "caregiver-invitations"}
+          linkedInvitationId={linkedCaregiverInvitation}
+        />}
         {/* An invitation onto somebody else's collaboration team, on every screen, after the related-person one. */}
         {activeUserRole === USER_ROLES.PATIENT && <CollaborationTeamInvitationNotice />}
 
@@ -2847,7 +2875,7 @@ const DashboardPage = () => {
             render it twice. */}
         <MyVisitInvitations className="mb-4" />
         {/* Identity matches belong in the shell shared by patient and staff routes. */}
-        {actingAs || agreementGateStatus === 'outstanding' || agreementGateStatus === 'unknown'
+        {deferTodayReads || actingAs || agreementGateStatus === 'outstanding' || agreementGateStatus === 'unknown'
           ? null
           : <DuplicateMatchPrompt />}
         {/* CARD 501 — a practice is asking to add your account, and only you can say yes.
@@ -2896,11 +2924,13 @@ const DashboardPage = () => {
               the Router lives inside those, so withholding there really would blank the whole app.
                The hook still defaults to 'clear' with no provider, so this fails toward rendering
               [[reference-a-consumer-without-its-provider-bricks-a-workspace]]. */}
-          <AgreementGatePane status={agreementGateStatus}>
-            {closureGate === "open"
-              ? <MsaOwnerGate entry={msaOwnerEntry} onRetry={retryMsaOwnerEntry} />
-              : <ClosedPracticeGate state={closureGate} onRetry={retryClosure} />}
-          </AgreementGatePane>
+          <OverviewMessageFeedContext.Provider value={overviewMessageFeed}>
+            <AgreementGatePane status={agreementGateStatus}>
+              {closureGate === "open"
+                ? <MsaOwnerGate entry={msaOwnerEntry} onRetry={retryMsaOwnerEntry} />
+                : <ClosedPracticeGate state={closureGate} onRetry={retryClosure} />}
+            </AgreementGatePane>
+          </OverviewMessageFeedContext.Provider>
         </PatientNavProvider>
       </div>
     </div>

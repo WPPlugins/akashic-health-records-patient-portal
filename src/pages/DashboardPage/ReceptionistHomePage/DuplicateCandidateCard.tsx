@@ -63,6 +63,7 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
 
     // The match can come from the record email or the sign-in email. The field verdict only compares the record.
     const sameAccount = candidate.sameAccount === true;
+    const inThisPractice = candidate.inThisPractice === true;
 
     return (
         <div className="ahr-dup" role="alert">
@@ -72,7 +73,7 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
                 </p>
                 <p className="ahr-dup__text">
                     {sameAccount
-                        ? "The email you entered matches. Add them to this practice."
+                        ? <>The email you entered matches.{!inThisPractice && " Add them to this practice."}</>
                         : "Someone is already registered with Akashic whose details overlap with what you entered. To protect their privacy, you only see which of your entries match their record."}
                 </p>
             </div>
@@ -107,12 +108,13 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
             */}
             {phoneOnly && !sameAccount && (
                 <p className="ahr-dup__text ahr-dup__text--caution">
-                    Only the phone number matched. This is often another member of the same household
-                    rather than the same person — check before you add them.
+                    Only the phone number matched. {inThisPractice
+                        ? "Household members often share a number. Confirm who is here before opening the record."
+                        : "This is often another member of the same household rather than the same person — check before you add them."}
                 </p>
             )}
 
-            {!sameAccount && (
+            {!sameAccount && !inThisPractice && (
                 <p className="ahr-dup__text">
                     Ask the patient whether they have used Akashic at another practice before.
                 </p>
@@ -126,10 +128,10 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
                 A sentence that let a receptionist believe otherwise would be a worse defect than the
                 wording it replaced.
             */}
-            <p className="ahr-dup__text">
+            {inThisPractice ? <p className="ahr-dup__text">Already a patient here.</p> : <p className="ahr-dup__text">
                 They join this practice&apos;s patient list. You will still need their authorization
                 before anyone here can open their record.
-            </p>
+            </p>}
 
             {/*
                 "LINK" IS THE WORD FOR SOMETHING ELSE AND MUST NOT APPEAR HERE. Merging two ACCOUNTS -
@@ -150,11 +152,13 @@ export default function DuplicateCandidateCard({ candidate, onLink, onDismiss, l
                     </button>
                 )}
                 <button type="button" className="btn btn-amber" onClick={onLink} disabled={linking}>
-                    {linking ? "Adding to this practice…" : "Same person — add to this practice"}
+                    {inThisPractice
+                        ? (linking ? "Opening their record…" : "Same person — open their record")
+                        : (linking ? "Adding to this practice…" : "Same person — add to this practice")}
                 </button>
             </div>
 
-            <p className="ahr-dup__note">Adding them is recorded against your name.</p>
+            {!inThisPractice && <p className="ahr-dup__note">Adding them is recorded against your name.</p>}
         </div>
     );
 }

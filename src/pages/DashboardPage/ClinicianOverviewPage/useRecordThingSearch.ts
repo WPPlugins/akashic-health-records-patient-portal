@@ -3,6 +3,7 @@ import { useValueSetServiceContext, type IValueSet } from '../../../services';
 import { mergeThingMatches, type RecordThing } from '../../../utils/recordThingSearch';
 import { cbcFallbackMatches } from '../../../utils/cbcFallbackMatches';
 import type { DiagnosticOrderKind } from '../../../utils/diagnosticOrderQueue';
+import { MIN_RECORD_SEARCH_LENGTH } from '../../../utils/searchQuery';
 
 /**
  * One ranked list from the medication, diagnosis and diagnostic searches.
@@ -17,7 +18,6 @@ import type { DiagnosticOrderKind } from '../../../utils/diagnosticOrderQueue';
  * contributes what it has, and `unavailable` says so rather than reading as "there is no such test".
  */
 
-const MIN_TERM = 2;
 const DEBOUNCE_MS = 250;
 
 export interface ThingSearchState {
@@ -129,7 +129,7 @@ export const useRecordThingSearch = (term: string): ThingSearchState => {
         const trimmed = term.trim();
 
         // A one-letter search would match much of the terminology on the way to every real query.
-        if (trimmed.length < MIN_TERM) {
+        if (trimmed.length < MIN_RECORD_SEARCH_LENGTH) {
             runId.current += 1;
             setState(EMPTY);
             return;

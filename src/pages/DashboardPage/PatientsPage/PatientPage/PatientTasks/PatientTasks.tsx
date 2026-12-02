@@ -615,6 +615,9 @@ const PatientTasks = ({
                     <p className="ak-card__title">{referral.title}</p>
                     {referral.stage === "booked" && <RowStatus tone="done">Booked</RowStatus>}
                   </div>
+                  {referral.stage !== "booked" && referral.reason && (
+                    <p className="patient-task-org-line">Referral reason: {referral.reason}</p>
+                  )}
                   {/* The deck's practice line: the mark of the practice to book with, beside who
                       referred them. The name itself stays in the title, said once. */}
                   {referral.stage !== "booked" && referralSubline(referral) && (

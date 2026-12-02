@@ -12,7 +12,7 @@ import { useCapabilityServiceContext } from '../../../services/CapabilityService
 import { frontDeskActionGrants } from '../../../components/PortalFrameHeader/frontDeskHeaderAction';
 import { PatientMark } from '../ReceptionistHomePage/PatientMark.tsx';
 import { patientRowSummary } from './patientRowSummary';
-import { firstUsablePatientContact, patientContactDetailsFallback } from '../../../utils/patientContactCopy';
+import { firstUsablePatientContact, patientListContactDetailsFallback } from '../../../utils/patientContactCopy';
 import type { RegistrationReceipt } from '../../../services/registrationReceipt';
 import { onViewerChange, viewerEpoch } from '../../../utils/writeThroughHold';
 import './PatientsPage.css';
@@ -121,7 +121,7 @@ const PatientsPage = () => {
                                 </span>
                                 <span className="ahr-patients__sum">
                                     {/* The joining lives in `patientRowSummary` so it can be tested. */}
-                                    {patientRowSummary(age, gender, phone, email, patientContactDetailsFallback(patient))}
+                                    {patientRowSummary(age, gender, phone, email, patientListContactDetailsFallback(patient))}
                                 </span>
                             </span>
                         </button>
@@ -171,7 +171,8 @@ const PatientsPage = () => {
             {/* Name, phone or date of birth, as the header search reads them. */}
             <Paginator
                 fetchFunction={fetchPatientsMatching}
-                config={{ pageSize: 10 }}
+                config={{ pageSize: 10, deduplicateById: true }}
+                emptyPageMessage="No patients on this page. Use Next to continue."
                 context="patients"
                 searchPlaceholder="Search…"
                 className="ahr-patients__list"

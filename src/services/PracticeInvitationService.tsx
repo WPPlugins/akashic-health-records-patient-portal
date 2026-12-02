@@ -1,24 +1,27 @@
-import { useCallback } from 'react';
+import { useMemo } from 'react';
 import { environment } from '../environments/environment.ts';
 import { useHttpService } from './HttpService.tsx';
 import type { SaveTransport } from '../utils/saveOperation';
+import { dpopHeaderFor } from '../utils/dpopRequestHeader';
+import { akashicFetch } from '../config/clientManifest';
+import type { InvitationSession } from './clinicianInvitationEntry';
 import { decodePracticeInvitation, type PracticeInvitation } from '../utils/practiceInvitationRecovery';
 export type { PracticeInvitation } from '../utils/practiceInvitationRecovery';
 export type PracticeInvitationOutcome = PracticeInvitation;
 const API_URL = environment.orgAuthorizationApi;
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-export const usePracticeInvitationService = () => {
-    const { get, post } = useHttpService();
-    const fetchMyPracticeInvitations = useCallback(async (transport?: SaveTransport): Promise<PracticeInvitation[]> => {
+type InvitationTransport = (method: 'GET' | 'POST', url: string, transport?: SaveTransport, body?: unknown) => Promise<unknown>;
+
+const practiceInvitationService = (request: InvitationTransport) => {
+    const fetchMyPracticeInvitations = async (transport?: SaveTransport): Promise<PracticeInvitation[]> => {
         const invitations: PracticeInvitation[] = [];
         const cursors = new Set<string>();
         const identities = new Set<string>();
         let cursor: string | undefined;
         for (let page = 0; page < 8; page++) {
             transport?.admit();
-            const response = await get<unknown>(`${API_URL}/my-practice-invitations${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
-                { ...transport, bypassActingAs: true, bypassOrganization: true });
+            const response = await request('GET', `${API_URL}/my-practice-invitations${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, transport);
             transport?.admit();
             if (!object(response) || !Array.isArray(response.invitations)) throw new Error('Invitation discovery is unavailable');
             const legacy = response.version === undefined;
@@ -36,14 +39,13 @@ export const usePracticeInvitationService = () => {
             cursor = response.cursor; cursors.add(cursor);
         }
         throw new Error('Invitation discovery is incomplete');
-    }, [get]);
-    const respondToPracticeInvitation = useCallback(async (organizationId: string, decision: 'accept' | 'decline' | 'continue',
+    };
+    const respondToPracticeInvitation = async (organizationId: string, decision: 'accept' | 'decline' | 'continue',
         original?: Pick<PracticeInvitation, 'instance' | 'operationId'>, transport?: SaveTransport): Promise<PracticeInvitationOutcome> => {
         if (!/^[A-Za-z0-9.-]{1,64}$/.test(organizationId) || decision === 'continue' && (!original?.instance || !original.operationId)) throw new Error('Original invitation is unavailable');
         transport?.admit();
-        const response = await post<unknown>(`${API_URL}/my-practice-invitations/${organizationId}/respond`,
-            { decision, ...(original?.instance ? { instance: original.instance } : {}), ...(original?.operationId ? { operationId: original.operationId } : {}) },
-            { ...transport, bypassActingAs: true, bypassOrganization: true });
+        const response = await request('POST', `${API_URL}/my-practice-invitations/${organizationId}/respond`, transport,
+            { decision, ...(original?.instance ? { instance: original.instance } : {}), ...(original?.operationId ? { operationId: original.operationId } : {}) });
         transport?.admit();
         const result = decodePracticeInvitation(response);
         if (result.organizationId !== organizationId || original?.instance !== undefined && result.instance !== original.instance
@@ -52,6 +54,32 @@ export const usePracticeInvitationService = () => {
             || decision !== 'decline' && (result.status !== 'accepted' || !result.operationId)) throw new Error('Original invitation answer is unconfirmed');
         transport?.admit();
         return result;
-    }, [post]);
+    };
     return { fetchMyPracticeInvitations, respondToPracticeInvitation };
 };
+
+export const usePracticeInvitationService = () => {
+    const { get, post } = useHttpService();
+    return useMemo(() => practiceInvitationService((method, url, transport, body) => {
+        const options = { ...transport, bypassActingAs: true, bypassOrganization: true };
+        return method === 'GET' ? get<unknown>(url, options) : post<unknown>(url, body, options);
+    }), [get, post]);
+};
+
+export const practiceInvitationsForSession = (session: InvitationSession) =>
+    practiceInvitationService(async (method, url, transport, body) => {
+        const proof = await dpopHeaderFor(method, url);
+        transport?.admit();
+        transport?.onSend?.();
+        const response = await akashicFetch(url, {
+            method,
+            signal: transport?.signal,
+            credentials: 'omit',
+            cache: 'no-store',
+            headers: { Authorization: `Bearer ${session.accessToken}`, 'Content-Type': 'application/json', ...proof },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        transport?.admit('answer');
+        if (!response.ok) throw new Error('Practice invitation could not be checked');
+        return response.json();
+    });

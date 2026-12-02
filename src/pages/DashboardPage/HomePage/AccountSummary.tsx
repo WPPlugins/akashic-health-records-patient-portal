@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { usePatientAccountSummary } from "./usePatientAccountSummary.ts";
+import type { VisitOf } from "../../../utils/patientAppointmentCategorization";
 import type { SummaryItem } from "./patientAccountSummary.ts";
 
 /**
@@ -89,9 +90,9 @@ const Item = ({ item }: { item: SummaryItem }) => {
   );
 };
 
-export const AccountSummary = ({ hideMessages = false }: { hideMessages?: boolean }) => {
+export const AccountSummary = ({ hideMessages = false, visitOf }: { hideMessages?: boolean; visitOf?: VisitOf }) => {
   // A signed-in 12-17 patient has no messaging (18+), so the band has no messages door for them.
-  const items = usePatientAccountSummary().filter((item) => !hideMessages || item.id !== "messages");
+  const items = usePatientAccountSummary(undefined, visitOf).filter((item) => !hideMessages || item.id !== "messages");
 
   // THE "all caught up" SENTENCE THAT USED TO LIVE HERE IS GONE, deliberately (Spencer,
   // 2026-08-14). It could only appear when the band had collapsed to nothing, and the band no longer

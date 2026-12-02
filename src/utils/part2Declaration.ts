@@ -71,7 +71,3 @@ export const isDeclarationChanged = (error: unknown): boolean => {
     const failure = error as { status?: unknown; body?: { code?: unknown } } | null;
     return failure?.status === 409 && failure.body?.code === 'declaration-changed';
 };
-
-/** The version a save is checked against here, before sending: the declaration that was on screen when they chose. */
-export const onFileVersion = (onFile: Part2OnFile): string =>
-    (onFile.kind === 'declared' ? onFile.declaration.version : onFile.kind);

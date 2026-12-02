@@ -12,6 +12,8 @@ export const pastAppointmentBand = (status: Appointment['status'] | undefined): 
         case 'arrived':
         case 'checked-in':
             return 'Appointment completed';
+        case 'booked':
+            return 'Attendance unconfirmed';
         default:
             return 'Past appointment';
     }

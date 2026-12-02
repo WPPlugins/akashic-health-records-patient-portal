@@ -15,7 +15,7 @@ export const invitationMailOf = (said: unknown): InvitationMail | undefined =>
  * an unsent or unconfirmed email is a warning beside a saved invitation, never a failure of it.
  */
 export const invitationMailNotice = (mail: InvitationMail | undefined, to: string): { tone: 'success' | 'warning'; text: string } => {
-    if (mail === 'queued') return { tone: 'success', text: `Invitation saved for ${to}, and its email is queued to send.` };
+    if (mail === 'queued') return { tone: 'success', text: `Invitation saved for ${to}. We are sending them an email now.` };
     if (mail === 'not-queued') {
         return { tone: 'warning', text: `Invitation saved for ${to}, but its email was not sent. They can accept it when they next sign in.` };
     }

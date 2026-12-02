@@ -53,6 +53,7 @@ import { useSaveScope } from '../../../utils/saveOperation';
 import { OutstandingFilings } from './OutstandingFilings';
 import { newDocumentValues } from '../../../utils/newDocumentValues';
 import { RecordPracticeNote, recordPracticeId, useRecordPracticeView, useRetireOnPracticeChange } from '../../../contexts/RecordPracticeContext';
+import { RecordNameFilter, matchesRecordName } from '../../../components/RecordNameFilter/RecordNameFilter';
 
 // TWO READERS, ONE COMPONENT, AND THE COPY HAS TO KNOW WHICH IT IS TALKING TO.
 //
@@ -118,9 +119,10 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   const [editSessionId, setEditSessionId] = useState(0);
   const [selectedDocument, setSelectedDocument] = useState<DocumentReference | null>(null);
   const [showDisplayModal, setShowDisplayModal] = useState(false);
+  const [nameQuery, setNameQuery] = useState("");
   // The record's practice context: its own documents under a named practice; the empty state speaks for the whole record.
   const practiceView = useRecordPracticeView(documentReferencesList, recordPracticeId);
-  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedDocument(null); });
+  useRetireOnPracticeChange(() => { setShowDisplayModal(false); setSelectedDocument(null); setNameQuery(""); });
   const [editingDocument, setEditingDocument] = useState<DocumentReference | null>(null);
   const [openCreateSheet, setOpenCreateSheet] = useState(false);
   // The edit opening, and whether an archive confirmation, that were open when access was lowered under them.
@@ -166,6 +168,10 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
   const { patientState } = usePatientServiceContext();
   const { wpOrganization, actingAs, currentUser, userRole, USER_ROLES } = useAuthServiceContext();
   const readerIsPatientSide = userRole === USER_ROLES.PATIENT || userRole === USER_ROLES.RELATED_PERSON;
+  const listed = !isRoot && readerIsPatientSide && nameQuery.trim()
+    ? practiceView.shown.filter(doc => matchesRecordName(nameQuery, doc.description, doc.type?.text,
+      ...(doc.type?.coding ?? []).map(code => code.display), ...(doc.content ?? []).map(content => content.attachment?.title)))
+    : practiceView.shown;
   const copy = isRoot
     ? DOCUMENTS_COPY.practice
     : readerIsPatientSide
@@ -577,7 +583,13 @@ const DocumentReferences = ({ isRoot = false }: { isRoot?: boolean }) => {
       ) : (
         <div className="space-y-2">
           <RecordPracticeNote view={practiceView} />
-          {practiceView.shown.map((doc: DocumentReference) => {
+          {!isRoot && readerIsPatientSide && practiceView.shown.length > 0 && (
+            <RecordNameFilter label="Filter documents by name" value={nameQuery} onChange={setNameQuery} />
+          )}
+          {nameQuery.trim() && listed.length === 0 && practiceView.shown.length > 0 && (
+            <p className="text-sm text-secondary" role="status">No documents match that name.</p>
+          )}
+          {listed.map((doc: DocumentReference) => {
             getStatusDisplay(doc);
             const docCategory = getDocumentCategory(doc);
             const authorInfo = getAuthorInfo(doc);

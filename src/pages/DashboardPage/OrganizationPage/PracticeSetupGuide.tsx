@@ -27,6 +27,13 @@ export const SETUP_STEP_COPY: Record<SetupStepId, StepCopy> = {
     hint: "it is required before patients can use your portal.",
     done: "Business Associate Agreement signed",
   },
+  part2: {
+    todo: "Record your Part 2 program status",
+    todoDetail: "Required for setup. You can keep seeing patients while you complete this step.",
+    next: "record your Part 2 program status",
+    hint: "say whether your practice runs a program covered by the Part 2 privacy rule.",
+    done: "Part 2 program status recorded",
+  },
   location: {
     todo: "Add your practice's primary location",
     next: "add your practice's primary location",
@@ -45,7 +52,7 @@ export const SETUP_STEP_COPY: Record<SetupStepId, StepCopy> = {
     todoDetail: "Choose Done adding categories to complete this step. Each clinician's services and hours come next.",
     next: "add your services",
     hint: "every top-level category of care your practice offers.",
-    done: "Practice services added",
+    done: "Service categories added",
   },
   clinician: {
     todo: "Set up your first clinician",

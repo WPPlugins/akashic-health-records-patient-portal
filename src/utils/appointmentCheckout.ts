@@ -50,4 +50,4 @@ export const withCheckoutDone = (appointment: Appointment, done: CheckoutDone): 
 
 /** A finished visit the desk has not yet marked checkout done for. */
 export const awaitsCheckout = (appointment: Appointment | undefined, encounter: Encounter | undefined): boolean =>
-  Boolean(appointment) && encounter?.status === "finished" && !readCheckoutDone(appointment);
+  Boolean(appointment?.id) && encounter?.status === "finished" && !readCheckoutDone(appointment);

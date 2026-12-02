@@ -36,6 +36,10 @@ export const CareTeamDetail = ({ team, unread = 0, onChanged, decisionsOpen = tr
     withdrawExternalInvite,
   } = useCollaborationTeamServiceContext();
   const { currentUser, actingAs } = useAuthServiceContext();
+  // Closed teams are omitted from the message summary. The owning patient's current roster can
+  // confirm that Reactivate is available even while there is no summary for the closed thread.
+  const reactivateFromRoster = team.status === "dissolved" && messageAccess === "checking" && decisionsOpen
+    && !actingAs && currentUser?.fhir?.resourceType === "Patient" && currentUser.fhir.id === team.patientId;
   // Who is reading, as the server records an actor: the signed-in person, or the guardian switched in.
   const viewerRefs = [
     currentUser?.fhir?.id ? `${currentUser.fhir.resourceType}/${currentUser.fhir.id}` : undefined,
@@ -109,7 +113,7 @@ export const CareTeamDetail = ({ team, unread = 0, onChanged, decisionsOpen = tr
           />
         ) : undefined}
       />
-      {messagesReadable && <TeamLifecycleSection team={team} teamAction={teamAction} onChanged={onChanged} />}
+      {(messagesReadable || reactivateFromRoster) && <TeamLifecycleSection team={team} teamAction={teamAction} onChanged={onChanged} />}
     </div>
   );
 };

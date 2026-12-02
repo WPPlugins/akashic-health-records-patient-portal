@@ -292,15 +292,14 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
         return s.subscribe(setMedia);
     }, []);
 
-    // The meeting ending under us says the visit is over even when the server push never reached this tab.
-    useEffect(() => sessionRef.current!.onMeetingEnded(() => {
-        if (!callSessionIdRef.current || callPhaseRef.current === 'ending') return;
-        // Cleared at once so the server push for the same ending cannot announce it twice.
+    const endRemoteCall = useCallback((sessionId: string) => {
+        if (!mountedRef.current || callSessionIdRef.current !== sessionId || callPhaseRef.current === 'ending') return;
+        // Clear it before teardown so a second signal for the same meeting is ignored.
         callSessionIdRef.current = undefined;
         epochRef.current += 1;
         void sessionRef.current?.leave();
         dispatch({ type: 'ENDED_REMOTELY' });
-    }), []);
+    }, []);
 
     // Hand the session the one element Chime plays every remote participant through. Its own
     // effect (empty deps, runs once after the DOM is in place) so it can never entangle with the
@@ -762,15 +761,7 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
             // handler was registered) and ignore anything that isn't the user's OWN call - otherwise
             // any session's `call.ended`, including one for a totally unrelated meeting, would kill
             // whatever call this user is actually in.
-            if (endedSessionId !== callSessionIdRef.current) return;
-            // Same reasoning as endCall: an ended call must not be resurrected by a startCall/
-            // joinAvailable already in flight for it.
-            epochRef.current += 1;
-            void sessionRef.current?.leave();
-            // ENDED_REMOTELY, not ENDED: this branch is reached only from the server push, which
-            // means somebody else ended the meeting. The user's own leave goes through `endCall`
-            // and stays silent, because a person who pressed Leave does not need telling.
-            dispatch({ type: 'ENDED_REMOTELY' });
+            endRemoteCall(endedSessionId);
         };
         // Sent ONLY to the person removed; everybody else sees an ordinary participant departure. Guard
         // the session id for the same reason `onEnded` does - a stray event must never tear down a call
@@ -796,7 +787,7 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
             unsubscribeFromEvent(CALL_EVENTS.ENDED, onEnded);
             unsubscribeFromEvent(CALL_EVENTS.PARTICIPANT_REMOVED, onRemoved);
         };
-    }, [sessionUserId, subscribeToEvent, unsubscribeFromEvent]);
+    }, [sessionUserId, subscribeToEvent, unsubscribeFromEvent, endRemoteCall]);
 
     // THE OTHER HALF OF THE JOIN AFFORDANCE - the late arriver. `call.available` above is a push,
     // so it only ever reaches a client that was ALREADY CONNECTED when the meeting started. The
@@ -892,17 +883,49 @@ export const VideoServiceProvider: React.FC<ProviderProps> = ({
     useEffect(() => { setShown(null); setStartWithheld(null); }, [call.sessionId]);
 
     const readShare = useCallback(async (sessionId: string) => {
+        const epoch = epochRef.current;
+        const viewer = viewerEpoch();
+        const current = () => mountedRef.current && epoch === epochRef.current
+            && viewer === viewerEpoch() && callSessionIdRef.current === sessionId;
         try {
             const record = await transportRef.current.getSession(sessionId);
-            if (callSessionIdRef.current === sessionId) {
-                setShown(record?.share ?? null);
-                setStartWithheld(record?.startWithheld ?? null);
+            if (!current()) return;
+            if (record?.sessionId === sessionId && record.status === 'ended') {
+                endRemoteCall(sessionId);
+                return;
             }
+            setShown(record?.share ?? null);
+            setStartWithheld(record?.startWithheld ?? null);
         } catch {
-            // Nothing is shown rather than something stale; the next push reads again.
-            if (callSessionIdRef.current === sessionId) setShown(null);
+            if (current()) setShown(null);
         }
-    }, []);
+    }, [endRemoteCall]);
+
+    useEffect(() => {
+        let check: ReturnType<typeof setTimeout> | undefined;
+        const unsubscribe = sessionRef.current!.onMeetingStopped((ended) => {
+            const sessionId = callSessionIdRef.current;
+            if (!sessionId || callPhaseRef.current === 'ending') return;
+            if (ended) {
+                endRemoteCall(sessionId);
+                return;
+            }
+            if (check !== undefined) clearTimeout(check);
+            const epoch = epochRef.current;
+            const viewer = viewerEpoch();
+            // The media stop can arrive while the broker is still recording the end.
+            check = setTimeout(() => {
+                if (epochRef.current === epoch && viewerEpoch() === viewer
+                    && callSessionIdRef.current === sessionId && callPhaseRef.current !== 'ending') {
+                    void readShare(sessionId);
+                }
+            }, 2000);
+        });
+        return () => {
+            unsubscribe();
+            if (check !== undefined) clearTimeout(check);
+        };
+    }, [endRemoteCall, readShare]);
     const refreshSession = useCallback(() => {
         const sessionId = callSessionIdRef.current;
         if (sessionId) void readShare(sessionId);

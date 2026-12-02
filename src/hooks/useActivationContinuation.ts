@@ -12,6 +12,7 @@ import { EMAIL_PATTERN } from '../utils/registerPatientRequirements';
 export const ACTIVATION_SEND_DEADLINE_MS = 20_000;
 interface Options {
     open: boolean; childPatientId: string; onActivated(isCurrent: () => boolean): void;
+    guardianLinkId?: string;
     confirmEligible?: (signal: AbortSignal) => Promise<'allowed' | 'denied' | 'unknown'>;
     onSettled?: (text: string) => void;
 }
@@ -35,7 +36,7 @@ export function useActivationContinuation(options: Options) {
     const actedFor = auth.actingAsRef.current?.relatedPersonId ?? '';
     const key = referenceKey(viewer, organization, actedFor, options.childPatientId);
     const renderSession = authSessionId(), renderViewer = viewerEpoch(), renderActing = auth.actingAsSessionRef.current;
-    const identity = JSON.stringify([key, renderSession, renderViewer, renderActing]);
+    const identity = JSON.stringify([key, renderSession, renderViewer, renderActing, options.guardianLinkId]);
     const active = useRef<Attempt | null>(null);
     const latestAttempt = useRef<Attempt | null>(null);
     const mounted = useRef(true);
@@ -83,7 +84,7 @@ export function useActivationContinuation(options: Options) {
         const reference = readActivationReference(storage, key, options.childPatientId);
         const check = shown.pending || reference.kind !== 'none';
         const claimId = shown.answer?.claimId ?? (reference.kind === 'kept' ? reference.reference.claimId : undefined);
-        const held = { child: options.childPatientId, email: shown.email.trim().toLowerCase(), organization,
+        const held = { child: options.childPatientId, guardianLinkId: options.guardianLinkId, email: shown.email.trim().toLowerCase(), organization,
             actingRef: auth.actingAsSessionRef, actingEpoch: auth.actingAsSessionRef.current,
             viewer: viewerEpoch(), session: authSessionId() };
         const attempt: Attempt = { controller: new AbortController(), sent: false, expired: false };
@@ -123,6 +124,7 @@ export function useActivationContinuation(options: Options) {
             }
             admit();
             const sending = activateChildLogin(held.child, held.email, { check, claimId, signal: attempt.controller.signal,
+                ...(held.guardianLinkId ? { guardianLinkId: held.guardianLinkId } : {}),
                 ...(held.organization ? { organizationId: held.organization } : {}), admit,
                 onSend: () => {
                     admit();

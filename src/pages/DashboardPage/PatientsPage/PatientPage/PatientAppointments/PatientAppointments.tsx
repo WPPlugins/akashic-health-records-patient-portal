@@ -8,11 +8,10 @@ import {
   usePatientServiceContext,
 } from "../../../../../services";
 import {
-  useFhirAppointmentBroadcast,
   useFhirAppointments,
-  useFhirAppointmentTargetedBroadcast,
   useFhirTasks,
 } from "../../../../../hooks";
+import { useAppointmentListBroadcast } from "../../../../../hooks/useAppointmentListBroadcast";
 import { useAppointmentClinicians } from "../../../../../hooks/useAppointmentClinicians";
 import {
   Clock4,
@@ -125,7 +124,7 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
   // After Exit, patientState can still hold the former subject until the account's own record is loaded.
   const subjectReady = (actingAs || ownPatient) ? Boolean(expectedPatientId && patientState?.id === expectedPatientId) : true;
   const canRead = subjectReady && visitAccess === 'allowed';
-  const { rereadAfterAbsence, setAppointmentsList } = useAppointmentServiceContext();
+  const { rereadAfterAbsence } = useAppointmentServiceContext();
   // A visit may have changed while the patient was on another page.
   useEffect(() => {
     if (viewerIsPatient && canRead) rereadAfterAbsence(true);
@@ -196,58 +195,10 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
     else setShowBookingModal(true);
   };
 
-  useFhirAppointmentBroadcast({
-    onCreate: (createdAppointment) => {
-      setAppointmentsList((currentAppointments) => {
-        const appointmentExists = currentAppointments.some(
-          (appointment) => appointment.id === createdAppointment.id,
-        );
-
-        return appointmentExists
-          ? currentAppointments.map((appointment) =>
-              appointment.id === createdAppointment.id
-                ? createdAppointment
-                : appointment,
-            )
-          : [...currentAppointments, createdAppointment];
-      });
-    },
-    onUpdate: (updatedAppointment) => {
-      setAppointmentsList((currentAppointments) => {
-        const appointmentExists = currentAppointments.some(
-          (appointment) => appointment.id === updatedAppointment.id,
-        );
-
-        return appointmentExists
-          ? currentAppointments.map((appointment) =>
-              appointment.id === updatedAppointment.id
-                ? updatedAppointment
-                : appointment,
-            )
-          : [...currentAppointments, updatedAppointment];
-      });
-    },
-    onDelete: (deletedAppointment) => {
-      setAppointmentsList((currentAppointments) =>
-        currentAppointments.filter(
-          (appointment) => appointment.id !== deletedAppointment.id,
-        ),
-      );
-    },
-  });
-
-  useFhirAppointmentTargetedBroadcast({
-    appointment: selectedAppointment,
-    isOpen: Boolean(selectedAppointment),
-    onUpdate: (updatedAppointment) => {
-      setAppointmentsList((currentAppointments) =>
-        currentAppointments.map((appointment) =>
-          appointment.id === updatedAppointment.id ? updatedAppointment : appointment,
-        ),
-      );
-    },
-    onDelete: () => setSelectedId(undefined),
-  });
+  const closeRemovedAppointment = useCallback((deletedAppointment: Appointment) => {
+    setSelectedId((current) => current === deletedAppointment.id ? undefined : current);
+  }, []);
+  useAppointmentListBroadcast(closeRemovedAppointment);
 
   // Resolved live from the practitioner list, never the name copied into the booking.
   const getPractitionerName = (appointment: Appointment): string =>
@@ -336,7 +287,8 @@ const PatientAppointments = (_props: { isRoot?: boolean }) => {
     const relative = happening ? "Happening now" : laterButOver ? "" : appointmentRelativeDay(appointment.start);
     const note = visitLine(appointment)
       ?? (appointment.status === "cancelled" || appointment.status === "noshow" ? pastAppointmentBand(appointment.status) : undefined)
-      ?? (!upcoming && isAwaitingPractice(appointment) ? "Request was not confirmed" : undefined);
+      ?? (!upcoming && isAwaitingPractice(appointment) ? "Request was not confirmed" : undefined)
+      ?? (!upcoming && appointment.status === "booked" ? pastAppointmentBand(appointment.status) : undefined);
     return (
       <div
         role="button"

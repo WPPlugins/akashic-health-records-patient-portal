@@ -118,6 +118,7 @@ import { onViewerChange, viewerEpoch } from "../../../utils/writeThroughHold";
 import type { SaveTransport } from '../../../utils/saveOperation';
 
 const NOT_READY_TO_SEND = "This conversation is still loading. Try again in a moment.";
+const OPEN_TEAM_REFRESH_MS = 60_000;
 
 const MessagesPage: React.FC = () => {
   // Chat holds each named send for a full reload and settles what a reload left.
@@ -262,6 +263,10 @@ const MessagesPage: React.FC = () => {
   const {
     teams, openTeams, teamsLoading, teamsError, teamSummaries, inboxUnread, reloadTeams, setOpenTeamId,
   } = usePatientInbox();
+  const hasTeamToMessage = openTeams.some((team) =>
+    !team.messagingRefusal && !teamSummaries.get(team.teamId)?.refused &&
+    mayRequestTeamThread(team, actingAs?.relatedPersonId)
+  );
   const [selectedTeam, setSelectedTeam] = useState<
     (CollaborationTeam & { members: TeamMembership[] }) | null
   >(null);
@@ -1673,14 +1678,15 @@ const MessagesPage: React.FC = () => {
   const privateThreadId = privatePeer && selectedTeam && ownsSelectedTeam && selfReference
     ? buildCollabTeamPrivateThreadId(selectedTeam.teamId, selfReference, privatePeer.memberRef)
     : null;
-  // The patient portal can open a team without the practice context that its WebSocket needs.
-  // Recheck the open conversation so its replies still arrive through the team's own read.
+  // A socket can miss a team notice even while connected. Recheck only the visible open thread
+  // so replies still arrive through the team's authorized read.
   const {
     messages: teamMessages, appendOptimistic, error: teamLoadError, canRetry: teamCanRetry, refetch: refetchTeam,
     readRefused: teamReadRefused,
   } = useCollaborationTeamThreadMessages(activeTeamId, 'public', privateThreadId, {
     followMembership: Boolean(activeTeamId),
-    pollOnlyWhenDisconnected: true,
+    rereadIntervalMs: OPEN_TEAM_REFRESH_MS,
+    catchUpOnSocketOpen: true,
   });
 
   const renderMessagingRefusal = () => (
@@ -1782,11 +1788,15 @@ const MessagesPage: React.FC = () => {
             description={searchTerm
               ? "Try a different search term"
               : noPractice
-                ? NO_PRACTICE_WORDS
+                ? hasTeamToMessage ? "No practice yet. You can message your collaboration teams under Teams." : NO_PRACTICE_WORDS
                 : noFrontDesk
                 ? "Questions about billing, appointments or your care go to your practice here."
                 : "Questions about billing, appointments or your care all go to the front desk here."}
-            action={searchTerm || noPractice ? undefined : (
+            action={searchTerm ? undefined : noPractice ? hasTeamToMessage && (
+              <Button variant="outline" onClick={() => setActiveTab("collaboration_teams")}>
+                View Teams
+              </Button>
+            ) : (
               <Button variant="outline" onClick={openFrontDeskDoor} disabled={myOrganizationsLoading || practitionersLoading || chatLoading}>
                 {myOrganizationIds.length !== 1 || noFrontDesk ? "Choose a practice to message" : "Message the front desk"}
               </Button>
@@ -1810,7 +1820,7 @@ const MessagesPage: React.FC = () => {
             data-testid="patient-inbox-notice"
           />
         )}
-        {!searchTerm && (
+        {!searchTerm && !noPractice && (
           <div className="ahr-inbox-door flex justify-end pb-2">
             <Button variant="outline" onClick={openFrontDeskDoor} disabled={myOrganizationsLoading || practitionersLoading || chatLoading}>
               {myOrganizationIds.length !== 1 || noFrontDeskAnywhere ? "Choose a practice to message" : "Message the front desk"}

@@ -73,6 +73,7 @@ import {
   ROOM_THREAD_LABEL,
 } from '../../../../utils/messaging/roomThread';
 import { useWebSocketServiceContext } from '../../../../services/WebSocketService';
+import { useCapabilityServiceContext } from '../../../../services/CapabilityService';
 import { CONVERSATION_COMPOSER_ID } from '../../../../components/Chat/Chat';
 import { useClaimKeepAlive } from '../../../../hooks/useClaimKeepAlive';
 import { getThreadOrganizationId } from '../../../../utils/messaging/counterparty';
@@ -134,7 +135,8 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
   const sendRecovery = useChatSendRecovery();
   const desk = view !== undefined;
   const { currentUser, USER_ROLES, userRole, currentOrganization } = useAuthServiceContext();
-  const { fetchPatients, fetchPatient, patientState, setTempPatientState } =
+  const bookingCapability = useCapabilityServiceContext();
+  const { fetchPatientsMatching, fetchPatient, patientState, setTempPatientState } =
     usePatientServiceContext();
   const {
     saveCommunicationBundle,
@@ -1117,61 +1119,36 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     );
   };
 
-  const renderPatientList = () => {
-    return (
-      <Paginator
-        fetchFunction={fetchPatients}
-        config={{ pageSize: 10 }}
-        context="patient-communication"
-        searchPlaceholder="Search patients…"
-      >
-        {(patients: Patient[]) => {
-          const normalizedSearch = searchTerm.trim().toLowerCase();
-          const filtered = !normalizedSearch
-            ? patients
-            : patients.filter((patient) => {
-                return formatFhirHumanName(patient.name, { emptyText: '' })
-                  .toLowerCase()
-                  .includes(normalizedSearch);
-              });
-
-          if (filtered.length === 0) {
+  const renderPatientList = () => (
+    <Paginator
+      fetchFunction={fetchPatientsMatching}
+      config={{ pageSize: 10, deduplicateById: true }}
+      context="patient-communication"
+      searchPlaceholder="Search patients…"
+      emptyMessage="No patients found."
+      noMatchMessage="No patients with that name. Try another name."
+      emptyPageMessage="No patients on this page. Use Next to continue."
+    >
+      {(patients: Patient[]) => patients.length > 0 && (
+        <div className={desk ? "ahr-desk-list" : undefined}>
+          {patients.map(patient => {
+            const name = formatFhirHumanName(patient.name) || "Name not recorded";
             return (
-              <div className="ak-empty my-auto flex flex-col items-center">
-                <MessageSquareText
-                  size={40}
-                  className="mb-4 text-faint"
-                />
-                <h2 className="ak-empty__title">
-                  {searchTerm ? "No matching patients" : "No patients found"}
-                </h2>
-              </div>
+              <DeskDirectoryRow
+                key={patient.id}
+                avatar={<PatientDirectoryAvatar name={name} patient={patient} />}
+                name={name}
+                sub={desk ? undefined : patientDirectoryLine(patient)}
+                onOpen={() => handlePatientClick(patient)}
+                flat={!desk}
+              />
             );
-          }
+          })}
+        </div>
+      )}
+    </Paginator>
+  );
 
-          return (
-            <div>
-              {filtered.map((patient: Patient) => {
-                const name = formatFhirHumanName(patient.name) || "Name not recorded";
-                return (
-                  <DeskDirectoryRow
-                    key={patient.id}
-                    avatar={<PatientDirectoryAvatar name={name} patient={patient} />}
-                    name={name}
-                    sub={patientDirectoryLine(patient)}
-                    onOpen={() => handlePatientClick(patient)}
-                    flat
-                  />
-                );
-              })}
-            </div>
-          );
-        }}
-      </Paginator>
-    );
-  };
-
-  // The desk inbox: patient and colleague conversations in one list, unread first, then most recent.
   const renderDeskInbox = () => {
     const now = Date.now();
     const term = searchTerm.trim().toLowerCase();
@@ -1300,48 +1277,6 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
     );
   };
 
-  const renderDeskDirectory = () => (
-    <Paginator
-      fetchFunction={fetchPatients}
-      config={{ pageSize: 10 }}
-      context="patient-communication"
-      searchPlaceholder="Search patients…"
-    >
-      {(patients: Patient[]) => {
-        const term = searchTerm.trim().toLowerCase();
-        const shown = !term
-          ? patients
-          : patients.filter((patient) =>
-              formatFhirHumanName(patient.name, { emptyText: "" }).toLowerCase().includes(term));
-
-        if (shown.length === 0) {
-          return (
-            <EmptyState
-              title={searchTerm ? "No matching patients" : "No patients found"}
-              className="ahr-desk-empty"
-            />
-          );
-        }
-
-        return (
-          <div className="ahr-desk-list">
-            {shown.map((patient) => {
-              const name = formatFhirHumanName(patient.name) || "Name not recorded";
-              return (
-                <DeskDirectoryRow
-                  key={patient.id}
-                  avatar={<PatientDirectoryAvatar name={name} patient={patient} />}
-                  name={name}
-                  onOpen={() => handlePatientClick(patient)}
-                />
-              );
-            })}
-          </div>
-        );
-      }}
-    </Paginator>
-  );
-
   const renderDeskList = () => {
     if (messagingNotPermitted || communicationError) {
       return messagingNotPermitted ? (
@@ -1375,7 +1310,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       );
     }
 
-    if (view === "directory") return renderDeskDirectory();
+    if (view === "directory") return renderPatientList();
 
     return (
       <>
@@ -1513,6 +1448,8 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
   // Passing a patient's message on: the desk sees who it was written for and who it went to; the recipient reads it.
   const passFacts = useThreadPassFacts(selectedChat?.id ?? undefined);
   const onDeskPool = Boolean(selectedChat) && getThreadPoolKey(selectedChat ?? undefined) === FRONT_DESK_POOL_KEY;
+  const latestChatMessage = latestMessageIn(currentChatMessages);
+  const deskReplyRecorded = onDeskPool && Boolean(latestChatMessage?.id && isStaffSide(latestChatMessage.sender?.reference));
   const passedToViewer = onDeskPool && !isReceptionist ? passFacts.passedToYou : undefined;
   const writtenFor = React.useMemo(() => {
     const latest = [...currentChatMessages].reverse().find((message) =>
@@ -1559,6 +1496,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
       onClaim={() => claimFrontDeskThread(poolClaim.threadId)}
       onRelease={() => releaseFrontDeskThread(poolClaim.threadId)}
       onChanged={applyClaim}
+      replyRecorded={deskReplyRecorded}
       // The queue's own decision for this thread, so a dismissed or passed message is not awaiting a reply here either.
       awaitingReply={threadOwedToMe(selectedChat, currentChatMessages, isStaffSide, isDismissedByMe, passFacts.staffPasses)}
       // - the override calls NOTHING on the server. It used to attempt a claim, lose
@@ -1619,6 +1557,10 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
               onClose={handleCloseChat}
               onMatchPatient={openMatch}
               matchState={referralMatchState}
+              canBook={desk && !!currentOrganization?.id &&
+                getThreadOrganizationId(selectedChat) === currentOrganization.id &&
+                bookingCapability.organizationId === currentOrganization.id &&
+                bookingCapability.mayCall("POST", "/Appointment") === true}
             />
           ) : (
           <>
@@ -1720,7 +1662,7 @@ export const PatientsPanel: React.FC<PatientsPanelProps> = ({ initialOpenRequest
               }
               conversationRoleLabel="Patient"
               participantCount={2}
-              needsReply={selectedChat ? needsReply(selectedChat.id as string) : false}
+              needsReply={selectedChat ? !deskReplyRecorded && needsReply(selectedChat.id as string) : false}
               onDismissReply={
                 selectedChat
                   ? () => {

@@ -1,4 +1,5 @@
 import type { GuardianInvitationOrigin, InvitedAuthorityScope } from '../../services/RelatedPersonService.tsx';
+import { formatFhirHumanName } from '../../utils/fhirHumanName';
 
 /**
  * THE ONE SENTENCE AN INVITATION SAYS, AND THE ONE PLACE IT IS WRITTEN.
@@ -17,28 +18,31 @@ import type { GuardianInvitationOrigin, InvitedAuthorityScope } from '../../serv
  * rather than a string each of them writes.
  */
 export const invitationSentence = (
-    inviterName: string,
+    subjectName: string,
     grantScope: InvitedAuthorityScope | undefined,
     origin?: GuardianInvitationOrigin,
 ): string => {
-    // A staff-witnessed guardian declaration made this invitation, not the child it names, so the child is not its
-    // author. The server sends the relationship only from the verified declaration, never from the link label.
+    // A guardianship invitation has a separate account subject and sender.
     if (origin) {
         const access = grantScope === 'acts-on-their-behalf'
-            ? `view ${inviterName}'s account and clinical records, and act on their behalf`
-            : grantScope === 'view-only' ? `view ${inviterName}'s account and clinical records` : `access ${inviterName}'s account and clinical records`;
+            ? `view ${subjectName}'s account and clinical records, and act on their behalf`
+            : grantScope === 'view-only' ? `view ${subjectName}'s account and clinical records` : `access ${subjectName}'s account and clinical records`;
         if (origin.kind === 'unavailable') return `You were invited to ${access}.`;
-        const recorder = origin.practiceName ?? `Staff at ${inviterName}'s practice`;
+        if (origin.kind === 'co-guardian') {
+            const inviter = formatFhirHumanName(origin.inviterName, { emptyText: '' });
+            return inviter ? `${inviter} invited you to ${access}.` : `You were invited to ${access}.`;
+        }
+        const recorder = origin.practiceName ?? `Staff at ${subjectName}'s practice`;
         const role = origin.relationship === 'legal-guardian' ? 'legal guardian' : 'parent';
-        return `${recorder} recorded you as ${inviterName}'s ${role}, as you told them in person. Accepting lets you ${access}.`;
+        return `${recorder} recorded you as ${subjectName}'s ${role}, as you told them in person. Accepting lets you ${access}.`;
     }
 
     if (grantScope === 'acts-on-their-behalf') {
-        return `${inviterName} invited you to view their account and clinical records, and to act on their behalf.`;
+        return `${subjectName} invited you to view their account and clinical records, and to act on their behalf.`;
     }
 
     if (grantScope === 'view-only') {
-        return `${inviterName} invited you to view their account and clinical records.`;
+        return `${subjectName} invited you to view their account and clinical records.`;
     }
 
     /**
@@ -50,5 +54,5 @@ export const invitationSentence = (
      * "access" is true of both grants and enumerates neither. **Understating a consent is the
      * dangerous direction; saying less than you know is not the same as saying something false.**
      */
-    return `${inviterName} invited you to access their account and clinical records.`;
+    return `${subjectName} invited you to access their account and clinical records.`;
 };

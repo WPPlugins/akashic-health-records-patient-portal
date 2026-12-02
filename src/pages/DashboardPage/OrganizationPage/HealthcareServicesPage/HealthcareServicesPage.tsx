@@ -18,30 +18,41 @@ import { Sheet, SheetContent, SheetTitle } from "../../../../components/ui/sheet
 import { Skeleton } from "../../../../components/ui/skeleton.tsx";
 import AddServiceModal from "../AddServiceModal";
 import { useClinicianReadiness } from "../ClinicianReadinessPage";
-import type { ServiceOffers } from "../../../../utils/booking/serviceOffers";
+import type { ServiceOffers, UnavailableServiceReason } from "../../../../utils/booking/serviceOffers";
+import { blockerCopy } from "../../../../utils/booking/bookabilityCopy";
+import { fixGuidance, fixOwnerFor, type FixSection } from "../../../../utils/booking/blockerFixOwner";
+
+const scheduleBookingSteps: Partial<Record<UnavailableServiceReason, string>> = {
+  BLOCK_BOOKING_DISABLED: "Turn on booking in Schedules.",
+  BLOCK_NO_HOURS: "Set weekly hours in Schedules.",
+  BLOCK_NO_PLANNING_HORIZON: "Set the schedule’s start and end dates.",
+  BLOCK_HORIZON_EXPIRED: "Extend the schedule dates in Schedules.",
+};
 
 const HealthcareServicesPage = () => {
   const { userRole, USER_ROLES } = useAuthServiceContext();
   const { canManage } = useStaffPermissionServiceContext();
   const isPatient = [USER_ROLES.PATIENT, USER_ROLES.RELATED_PERSON].includes(userRole as string);
   return !isPatient && canManage("organization")
-    ? <ManagedServiceCatalog canManageSchedules={canManage("schedules")} />
+    ? <ManagedServiceCatalog canManage={canManage} />
     : <ServiceCatalog isPatient={isPatient} />;
 };
 
-const ManagedServiceCatalog = ({ canManageSchedules }: { canManageSchedules: boolean }) => {
-  const { serviceOffers, loading } = useClinicianReadiness();
-  return <ServiceCatalog isPatient={false} canEdit canManageSchedules={canManageSchedules}
-    serviceOffers={serviceOffers} checkingAvailability={loading} />;
+const ManagedServiceCatalog = ({ canManage }: { canManage: (section: FixSection) => boolean }) => {
+  const { serviceOffers, unavailableReasons, loading } = useClinicianReadiness(undefined, { explainUnavailable: true });
+  return <ServiceCatalog isPatient={false} canEdit canManageSection={canManage}
+    serviceOffers={serviceOffers} unavailableReasons={unavailableReasons} checkingAvailability={loading} />;
 };
 
-const ServiceCatalog = ({ isPatient, canEdit = false, canManageSchedules = false, serviceOffers, checkingAvailability = false }: {
+const ServiceCatalog = ({ isPatient, canEdit = false, canManageSection, serviceOffers, unavailableReasons, checkingAvailability = false }: {
   isPatient: boolean;
   canEdit?: boolean;
-  canManageSchedules?: boolean;
+  canManageSection?: (section: FixSection) => boolean;
   serviceOffers?: ServiceOffers;
+  unavailableReasons?: ReadonlyMap<string, UnavailableServiceReason>;
   checkingAvailability?: boolean;
 }) => {
+  const canManageSchedules = canManageSection?.("schedules") === true;
   const {
     loading,
     error,
@@ -215,10 +226,26 @@ const ServiceCatalog = ({ isPatient, canEdit = false, canManageSchedules = false
                     .filter(Boolean).join(" · ");
                   const active = healthcareService.active !== false;
                   const id = healthcareService.id;
+                  const bookingUnavailable = Boolean(id && serviceOffers?.unbookable.has(id));
                   const availability = id && serviceOffers?.online.has(id) ? "Available online"
                     : id && serviceOffers?.staff.has(id) ? "Staff booking only"
-                    : id && serviceOffers?.withoutSchedule.has(id) ? "No bookable schedule"
+                    : bookingUnavailable ? "Booking unavailable"
                     : checkingAvailability ? "Checking schedule availability" : "Schedule availability unavailable";
+                  const reason = id && bookingUnavailable ? unavailableReasons?.get(id) : undefined;
+                  const blocker = reason && reason !== "no-schedule" && reason !== "review-schedules" ? reason : undefined;
+                  const fixSection = blocker ? fixOwnerFor(blocker).section : "schedules";
+                  const explanation = blocker ? blockerCopy(blocker)
+                    : reason === "no-schedule" ? "No clinician’s schedule lists this service."
+                    : reason === "review-schedules" ? "The schedules that list this service aren’t ready for booking."
+                    : undefined;
+                  const canFix = canManageSection?.(fixSection) === true;
+                  const nextStep = blocker ? (canFix ? scheduleBookingSteps[blocker] : undefined) ?? fixGuidance(blocker, canFix).text
+                    : reason === "no-schedule" ? (canManageSchedules
+                      ? "Add it to a clinician’s schedule." : "Ask a practice administrator to add it to a clinician’s schedule.")
+                    : reason === "review-schedules" ? (canManageSchedules
+                      ? "Check the clinicians, hours and booking settings in Schedules."
+                      : "Ask a practice administrator to check the schedules.")
+                    : undefined;
 
                   return (
                     <div key={healthcareService.id}>
@@ -250,6 +277,8 @@ const ServiceCatalog = ({ isPatient, canEdit = false, canManageSchedules = false
                               <p className="text-secondary font-normal">{details}</p>
                             )}
                             {canEdit && active && <p className="text-secondary font-normal">{availability}</p>}
+                            {explanation && <p className="text-secondary font-normal">{explanation}</p>}
+                            {nextStep && <p className="text-secondary font-normal">{nextStep}</p>}
                           </div>
                           {canEdit && (
                             <div>
@@ -277,6 +306,9 @@ const ServiceCatalog = ({ isPatient, canEdit = false, canManageSchedules = false
                           />
                         </div>
                       </div>
+                      {canManageSchedules && active && bookingUnavailable && fixSection === "schedules" && (
+                        <Link className="ak-link ml-2 text-sm" to="/dashboard/schedules">Review schedules</Link>
+                      )}
                     </div>
                   );
                 },
